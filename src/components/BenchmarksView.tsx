@@ -28,6 +28,14 @@ export function BenchmarksView({ savedRuns, onRefresh, onError }: BenchmarksView
       const name = selected.split(/[\\/]/).pop() ?? selected;
       if (slot === 'A') setRunA({ name, data });
       else setRunB({ name, data });
+      if (!saveLabel.trim()) {
+        const today = new Date().toISOString().slice(0, 10);
+        setSaveLabel(`${name.replace(/\.json$/i, '')} (${today})`);
+      }
+      if (!saveVersion.trim()) {
+        const parsed = parseBenchmarkMetrics(data);
+        if (parsed.version) setSaveVersion(parsed.version);
+      }
     } catch (err) {
       onError(err);
     }

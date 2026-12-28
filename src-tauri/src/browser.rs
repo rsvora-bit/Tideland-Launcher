@@ -148,7 +148,7 @@ pub fn build_launch_args(
     Ok((url, args))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn launch_browser_app(
     app_data_dir: &Path,
     port: u16,
@@ -159,6 +159,33 @@ pub fn launch_browser_app(
     benchmark_unbounded_fps: bool,
     benchmark_disable_vsync: bool,
     benchmark_window_size: BenchmarkWindowSize,
+) -> Result<BrowserLaunchResult, AppError> {
+    launch_browser_app_with_tracker(
+        app_data_dir,
+        port,
+        browser_choice,
+        custom_browser_path,
+        profile_mode,
+        profile_dir_name,
+        benchmark_unbounded_fps,
+        benchmark_disable_vsync,
+        benchmark_window_size,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn launch_browser_app_with_tracker(
+    app_data_dir: &Path,
+    port: u16,
+    browser_choice: BrowserChoice,
+    custom_browser_path: Option<&str>,
+    profile_mode: ProfileMode,
+    profile_dir_name: Option<&str>,
+    benchmark_unbounded_fps: bool,
+    benchmark_disable_vsync: bool,
+    benchmark_window_size: BenchmarkWindowSize,
+    pid_tracker: Option<std::sync::Arc<std::sync::Mutex<Option<u32>>>>,
 ) -> Result<BrowserLaunchResult, AppError> {
     let (browser_name, exe_path) =
         resolve_browser_executable(browser_choice, custom_browser_path)?;
@@ -212,8 +239,21 @@ pub fn launch_browser_app(
     })?;
 
     let pid = child.id();
+    if let Some(ref tracker) = pid_tracker {
+        if let Ok(mut guard) = tracker.lock() {
+            *guard = Some(pid);
+        }
+    }
+    let tracker_clone = pid_tracker.clone();
     std::thread::spawn(move || {
         let _ = child.wait();
+        if let Some(tracker) = tracker_clone {
+            if let Ok(mut guard) = tracker.lock() {
+                if *guard == Some(pid) {
+                    *guard = None;
+                }
+            }
+        }
     });
 
     Ok(BrowserLaunchResult {

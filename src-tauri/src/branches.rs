@@ -1354,6 +1354,8 @@ pub async fn start_tag_snapshot_build(
                         pinned: false,
                         release_notes,
                         changelog_snapshot,
+                        sha256: None,
+                        checksum_status: None,
                     },
                 )
             })
@@ -1487,7 +1489,7 @@ async fn execute_branch_build_pipeline(
                     Some(&repo_dir),
                     &["worktree", "add", "--detach", "--", &wt_str, &sha],
                     "Nepodařilo se připravit pracovní strom git-cache\\build-worktree.",
-                    GIT_FETCH_TIMEOUT,
+                    GIT_CLONE_TIMEOUT,
                 )?;
             } else {
                 run_git_checked_with_timeout(
@@ -1693,6 +1695,8 @@ async fn execute_branch_build_pipeline(
                 pinned: false,
                 release_notes: None,
                 changelog_snapshot,
+                sha256: None,
+                checksum_status: None,
             },
         )
     })
@@ -1717,7 +1721,7 @@ mod tests {
         assert!(validate_branch_name("dev/../main").is_err());
         assert!(validate_branch_name("dev\\main").is_err());
         assert!(validate_branch_name("dev main").is_err());
-        assert!(!validate_branch_name("dev;rm -rf").is_err() == false);
+        assert!(validate_branch_name("dev;rm -rf").is_err());
         assert!(validate_branch_name("main@{1}").is_err());
 
         assert!(is_safe_tag_name("v0.20.0"));

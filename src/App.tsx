@@ -76,6 +76,11 @@ export function App() {
   const [benchmarks, setBenchmarks] = useState<SavedBenchmarkRun[]>([]);
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const [backupReminder, setBackupReminder] = useState<{
+    title: string;
+    message: string;
+    onProceed: () => void;
+  } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
   const lastBackdropKeyRef = useRef<string | null>(null);
@@ -258,15 +263,19 @@ export function App() {
         setLogsOpen((o) => !o);
       } else if (e.key === 'F5' && !inInput) {
         e.preventDefault();
-        void handleCheckUpdates(true);
-      } else if (e.ctrlKey && e.key === 'Enter' && !inInput) {
+        if (!checkingUpdates) {
+          void handleCheckUpdates(true);
+        }
+      } else if (e.ctrlKey && e.key.toLowerCase() === 'enter' && !inInput) {
         e.preventDefault();
-        void handlePlay();
+        if (!buildRunning) {
+          void handlePlay();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [buildRunning, checkingUpdates, handleCheckUpdates]);
 
   const showError = (err: unknown) => {
     const parsed = normalizeAppError(err);
@@ -292,6 +301,35 @@ export function App() {
 
   const handleSelectSource = async (source: string) => {
     if (!snapshot) return;
+    const prevSource = snapshot.config.activeSource;
+    if (source === prevSource) return;
+
+    const extractMajorMinor = (src: string): string | null => {
+      if (!src.startsWith('version:')) return null;
+      const id = src.slice('version:'.length);
+      const ver = snapshot.versions.find((v) => v.id === id);
+      const m = (ver?.version ?? ver?.name ?? '').match(/(\d+\.\d+)/);
+      return m?.[1] ?? null;
+    };
+
+    const prevMm = extractMajorMinor(prevSource);
+    const nextMm = extractMajorMinor(source);
+    if (
+      (snapshot.config.autoBackupReminderOnSwitch ?? true) &&
+      prevMm &&
+      nextMm &&
+      prevMm !== nextMm
+    ) {
+      setBackupReminder({
+        title: `Přepnutí mezi verzemi (${prevMm} → ${nextMm})`,
+        message: `Přepínáte mezi rozdílnými verzemi hry (${prevMm} → ${nextMm}). Chcete si před pokračováním nejprve importovat zálohu savu (.json)?`,
+        onProceed: () => {
+          void handleSaveConfig({ ...snapshot.config, activeSource: source });
+        },
+      });
+      return;
+    }
+
     await handleSaveConfig({ ...snapshot.config, activeSource: source });
   };
 
@@ -413,6 +451,43 @@ export function App() {
     }
   };
 
+  const handleImportBundle = async () => {
+    try {
+      const selected = await openDialog({
+        title: 'Vybrat offline balíček (.zip)',
+        multiple: false,
+        filters: [{ name: 'ZIP balíček', extensions: ['zip'] }],
+      });
+      if (!selected || typeof selected !== 'string') return;
+      const installed = await launcherApi.importVersionBundle(selected);
+      await loadSnapshot({ silent: true });
+      setBanner({
+        kind: 'success',
+        text: `Offline balíček „${installed.name}“ byl naimportován (${installed.id}).`,
+      });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleExportBundle = async (ver: InstalledVersion) => {
+    try {
+      const dest = await saveDialog({
+        title: 'Exportovat offline balíček pro kamaráda',
+        defaultPath: `tideland-${ver.id}.zip`,
+        filters: [{ name: 'ZIP archiv', extensions: ['zip'] }],
+      });
+      if (!dest) return;
+      const res = await launcherApi.exportVersionBundle(ver.id, dest);
+      setBanner({
+        kind: 'success',
+        text: `Balíček exportován (${(res.sizeBytes / (1024 * 1024)).toFixed(1)} MB, SHA-256: ${res.sha256.slice(0, 12)}…).`,
+      });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
   const handleImportZip = async () => {
     try {
       const selected = await openDialog({
@@ -445,6 +520,7 @@ export function App() {
         assetName: rel.zipAsset.name,
         downloadUrl: rel.zipAsset.downloadUrl,
         releaseNotes: rel.body.trim().length > 0 ? rel.body : null,
+        expectedSha256: rel.zipAsset.sha256 ?? null,
       });
       await loadSnapshot({ silent: true });
       await handleCheckUpdates(false);
@@ -480,6 +556,15 @@ export function App() {
         kind: 'success',
         text: pinned ? 'Verze byla připnuta.' : 'Verze byla odepnuta.',
       });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleSetBackupLabel = async (id: string, label: string | null) => {
+    try {
+      await launcherApi.setBackupLabel(id, label);
+      await loadSnapshot({ silent: true });
     } catch (err) {
       showError(err);
     }
@@ -815,6 +900,19 @@ export function App() {
               onBuildBranch={handleBuildBranch}
               onGoToVersions={() => setActiveTab('versions')}
               onOpenReleaseUrl={handleOpenReleaseUrl}
+              onApplyPreset={(preset) => {
+                void handleSaveConfig({
+                  ...config,
+                  port: preset.port,
+                  defaultProfileId: preset.profileId,
+                  profileMode: preset.profileId === 'system' ? 'system' : 'isolated',
+                  benchmarkUnboundedFps: preset.benchmarkUnboundedFps,
+                  benchmarkDisableVsync: preset.benchmarkDisableVsync,
+                  benchmarkWindowSize: preset.benchmarkWindowSize,
+                  friendMode: preset.friendMode,
+                  developerMode: preset.developerMode,
+                });
+              }}
               onRetry={() => void loadSnapshot()}
             />
           )}
@@ -839,6 +937,8 @@ export function App() {
               downloadProgress={downloadProgress}
               importingZip={importingZip}
               onImportZip={handleImportZip}
+              onImportBundle={() => void handleImportBundle()}
+              onExportBundle={(ver) => void handleExportBundle(ver)}
               onActivateVersion={(id) => void handleSelectSource(`version:${id}`)}
               onTogglePinVersion={handleTogglePinVersion}
               onUpdateVersionMeta={handleUpdateVersionMeta}
@@ -908,6 +1008,7 @@ export function App() {
               dataDir={snapshot?.dataDir ?? ''}
               onImportBackup={handleImportBackup}
               onExportBackup={handleExportBackup}
+              onSetBackupLabel={(id, label) => void handleSetBackupLabel(id, label)}
               onRequestDeleteBackup={(entry) =>
                 setPendingConfirm({ kind: 'backup', item: entry })
               }
@@ -951,6 +1052,22 @@ export function App() {
           open={logsOpen}
           logs={logs}
           onClear={handleClearLogs}
+          onExportLogs={() => {
+            void (async () => {
+              try {
+                const dest = await saveDialog({
+                  title: 'Exportovat logy launcheru',
+                  defaultPath: 'tideland-launcher-logs.txt',
+                  filters: [{ name: 'Textový log', extensions: ['txt', 'log'] }],
+                });
+                if (!dest) return;
+                await launcherApi.exportLogs(dest);
+                setBanner({ kind: 'success', text: 'Logy byly exportovány.' });
+              } catch (err) {
+                showError(err);
+              }
+            })();
+          }}
           onClose={() => setLogsOpen(false)}
         />
 
@@ -1029,6 +1146,46 @@ export function App() {
         onConfirm={handleConfirmAction}
         onCancel={() => setPendingConfirm(null)}
       />
+
+      {backupReminder && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="backup-reminder-title">
+          <div className="modal-card">
+            <h2 id="backup-reminder-title" className="modal-title">{backupReminder.title}</h2>
+            <p className="modal-desc">{backupReminder.message}</p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setBackupReminder(null)}
+              >
+                Zrušit
+              </button>
+              <button
+                type="button"
+                className="btn btn-sea"
+                onClick={() => {
+                  const proceed = backupReminder.onProceed;
+                  setBackupReminder(null);
+                  void handleImportBackup().then(() => proceed());
+                }}
+              >
+                Importovat zálohu (.json)
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  const proceed = backupReminder.onProceed;
+                  setBackupReminder(null);
+                  proceed();
+                }}
+              >
+                Pokračovat rovnou
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

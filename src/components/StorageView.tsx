@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { formatBytes } from '../api/launcher';
+import { formatBytes, launcherApi } from '../api/launcher';
 import type {
   InstalledVersion,
   IntegrityReport,
@@ -7,6 +7,7 @@ import type {
   ServerStatus,
   StorageUsageStats,
   UpdateCheckResult,
+  VersionDiffReport,
 } from '../types';
 
 interface StorageViewProps {
@@ -54,6 +55,11 @@ export function StorageView({
 }: StorageViewProps) {
   const [reports, setReports] = useState<Record<string, IntegrityReport>>({});
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [diffIdA, setDiffIdA] = useState<string>('');
+  const [diffIdB, setDiffIdB] = useState<string>('');
+  const [diffReport, setDiffReport] = useState<VersionDiffReport | null>(null);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const showGitCache = !config.friendMode && (config.developerMode ?? false);
@@ -311,6 +317,99 @@ export function StorageView({
               </div>
             </div>
           </div>
+        </section>
+      )}
+
+      {config.diskLimitGb &&
+        totalApp > config.diskLimitGb * 1024 * 1024 * 1024 && (
+          <div className="banner banner-warn">
+            Využití místa launcherem ({formatGbMb(totalApp)}) překročilo
+            nastavený limit {config.diskLimitGb} GB. Zvažte vyčištění starých nepřipnutých buildů
+            nebo <code>build-worktree</code>.
+          </div>
+        )}
+
+      {versions.length >= 2 && (
+        <section className="glass-card">
+          <div className="card-header-row">
+            <div>
+              <h2 className="card-title">Porovnání dvou buildů (Slot Diff)</h2>
+              <span className="field-hint">
+                Porovná soubory, velikost a změny mezi dvěma nainstalovanými sloty podle manifest.json.
+              </span>
+            </div>
+          </div>
+          <div className="inline-group" style={{ flexWrap: 'wrap', marginBottom: '12px' }}>
+            <select
+              className="select"
+              aria-label="Build A"
+              value={diffIdA}
+              onChange={(e) => setDiffIdA(e.target.value)}
+            >
+              <option value="">Vyberte build A…</option>
+              {versions.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.customLabel || v.name} ({v.id})
+                </option>
+              ))}
+            </select>
+            <span>→</span>
+            <select
+              className="select"
+              aria-label="Build B"
+              value={diffIdB}
+              onChange={(e) => setDiffIdB(e.target.value)}
+            >
+              <option value="">Vyberte build B…</option>
+              {versions.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.customLabel || v.name} ({v.id})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-sea"
+              disabled={!diffIdA || !diffIdB || diffIdA === diffIdB || diffLoading}
+              onClick={() => {
+                setDiffLoading(true);
+                setDiffError(null);
+                void launcherApi
+                  .compareVersions(diffIdA, diffIdB)
+                  .then((res) => setDiffReport(res))
+                  .catch((err) => setDiffError(err?.message ?? String(err)))
+                  .finally(() => setDiffLoading(false));
+              }}
+            >
+              {diffLoading ? 'Porovnávám…' : 'Porovnat'}
+            </button>
+          </div>
+          {diffError && <div className="banner banner-error">{diffError}</div>}
+          {diffReport && (
+            <div className="list-stack">
+              <div className="list-row">
+                <div className="list-row-main">
+                  <div className="list-row-title">
+                    {diffReport.idA} → {diffReport.idB}
+                  </div>
+                  <div className="list-row-sub">
+                    <span>
+                      Velikost: {formatBytes(diffReport.sizeBytesA)} →{' '}
+                      {formatBytes(diffReport.sizeBytesB)} (
+                      {diffReport.sizeDeltaBytes >= 0 ? '+' : ''}
+                      {formatBytes(Math.abs(diffReport.sizeDeltaBytes))})
+                    </span>
+                    <span>
+                      Soubory: {diffReport.fileCountA} → {diffReport.fileCountB}
+                    </span>
+                    <span>Přidáno: {diffReport.addedFiles.length}</span>
+                    <span>Odebráno: {diffReport.removedFiles.length}</span>
+                    <span>Změněno: {diffReport.changedFiles.length}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
       )}
     </>

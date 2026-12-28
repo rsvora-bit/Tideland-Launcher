@@ -9,6 +9,7 @@ interface BackupsViewProps {
   dataDir: string;
   onImportBackup: () => void;
   onExportBackup: (entry: SaveBackupEntry) => void;
+  onSetBackupLabel: (id: string, label: string | null) => void;
   onRequestDeleteBackup: (entry: SaveBackupEntry) => void;
   onOpenBackupsFolder: () => void;
   onRetry: () => void;
@@ -23,11 +24,14 @@ export function BackupsView({
   dataDir,
   onImportBackup,
   onExportBackup,
+  onSetBackupLabel,
   onRequestDeleteBackup,
   onOpenBackupsFolder,
   onRetry,
 }: BackupsViewProps) {
   const [copied, setCopied] = useState(false);
+  const [editingLabelId, setEditingLabelId] = useState<string | null>(null);
+  const [labelDraft, setLabelDraft] = useState('');
 
   const backupsDirDisplay = dataDir
     ? `${dataDir}${dataDir.includes('/') ? '/' : '\\'}save-backups`
@@ -144,9 +148,48 @@ export function BackupsView({
                     {item.metadata.savedAtLabel && (
                       <span>Uloženo ve hře: {item.metadata.savedAtLabel}</span>
                     )}
+                    {item.label && <span className="badge badge-sea">{item.label}</span>}
                   </div>
+                  {editingLabelId === item.id && (
+                    <div className="inline-group" style={{ marginTop: '6px' }}>
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder="Štítek (např. v0.20 před updatem)…"
+                        value={labelDraft}
+                        onChange={(e) => setLabelDraft(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sea"
+                        onClick={() => {
+                          onSetBackupLabel(item.id, labelDraft.trim() || null);
+                          setEditingLabelId(null);
+                        }}
+                      >
+                        Uložit
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setEditingLabelId(null)}
+                      >
+                        Zrušit
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <div className="list-row-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setEditingLabelId(item.id);
+                      setLabelDraft(item.label ?? '');
+                    }}
+                  >
+                    Štítek
+                  </button>
                   <button
                     type="button"
                     className="btn"

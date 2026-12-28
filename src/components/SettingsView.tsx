@@ -5,6 +5,7 @@ import type {
   BrowserDetection,
   DevRepoStatus,
   LauncherConfig,
+  LaunchPreset,
   ProfileMode,
 } from '../types';
 
@@ -63,6 +64,9 @@ export function SettingsView({
   const [portError, setPortError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
+  const [presetNameInput, setPresetNameInput] = useState('');
+  const [renamingPresetId, setRenamingPresetId] = useState<string | null>(null);
+  const [renamePresetText, setRenamePresetText] = useState('');
 
   useEffect(() => {
     setPortInput(String(config.port));
@@ -291,6 +295,54 @@ export function SettingsView({
               checked={config.notifyOnBuildComplete ?? true}
               onChange={(e) => commitConfig({ notifyOnBuildComplete: e.target.checked })}
             />
+          </div>
+
+          <div className="toggle-row" style={{ marginTop: '12px' }}>
+            <div>
+              <div className="field-label">Připomenout zálohu savu před přepnutím / reinstalací</div>
+              <span className="field-hint">
+                Při přechodu mezi rozdílnými verzemi nebo před reinstalací nabídne rychlý import .json zálohy.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Připomenout zálohu savu před přepnutím nebo reinstalací"
+              className="toggle-checkbox"
+              checked={config.autoBackupReminderOnSwitch ?? true}
+              onChange={(e) => commitConfig({ autoBackupReminderOnSwitch: e.target.checked })}
+            />
+          </div>
+
+          <div className="field-row" style={{ marginTop: '12px' }}>
+            <label className="field-label" htmlFor="disk-limit-input">
+              Volitelný limit místa na disku pro launcher (GB, prázdné = bez limitu)
+            </label>
+            <div className="inline-group">
+              <input
+                id="disk-limit-input"
+                type="number"
+                min={1}
+                max={500}
+                className="input"
+                style={{ maxWidth: '140px' }}
+                placeholder="např. 5"
+                value={config.diskLimitGb ?? ''}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) {
+                    void commitConfig({ diskLimitGb: null });
+                  } else {
+                    const n = Number(raw);
+                    if (Number.isInteger(n) && n >= 1 && n <= 500) {
+                      void commitConfig({ diskLimitGb: n });
+                    }
+                  }
+                }}
+              />
+              <span className="field-hint">
+                Při překročení zobrazí upozornění na Hlavní obrazovce a v Úložišti.
+              </span>
+            </div>
           </div>
 
           {!config.friendMode && (
@@ -648,6 +700,190 @@ export function SettingsView({
           </section>
         </>
       )}
+
+      <section className="glass-card">
+        <div className="card-header-row">
+          <div>
+            <h2 className="card-title">Presety nastavení (na 1 klik)</h2>
+            <span className="field-hint">
+              Uložte si kombinaci portu, profilu, benchmark voleb a režimu pro rychlé přepínání.
+            </span>
+          </div>
+          {(config.launchPresets ?? []).length === 0 && (
+            <button
+              type="button"
+              className="btn"
+              disabled={saving}
+              onClick={() => {
+                const defaults: LaunchPreset[] = [
+                  {
+                    id: 'preset-normal',
+                    name: 'Běžné hraní',
+                    port: 4173,
+                    profileId: 'system',
+                    benchmarkUnboundedFps: false,
+                    benchmarkDisableVsync: false,
+                    benchmarkWindowSize: 'default',
+                    friendMode: false,
+                    developerMode: false,
+                  },
+                  {
+                    id: 'preset-rtx-bench',
+                    name: 'RTX Benchmark',
+                    port: 4175,
+                    profileId: 'isolated',
+                    benchmarkUnboundedFps: true,
+                    benchmarkDisableVsync: true,
+                    benchmarkWindowSize: '1920x1080',
+                    friendMode: false,
+                    developerMode: true,
+                  },
+                  {
+                    id: 'preset-friend',
+                    name: 'Režim pro kamaráda',
+                    port: 4173,
+                    profileId: 'system',
+                    benchmarkUnboundedFps: false,
+                    benchmarkDisableVsync: false,
+                    benchmarkWindowSize: 'default',
+                    friendMode: true,
+                    developerMode: false,
+                  },
+                ];
+                void commitConfig({ launchPresets: defaults });
+              }}
+            >
+              Přidat ukázkové presety
+            </button>
+          )}
+        </div>
+
+        <div className="inline-group" style={{ marginBottom: '12px' }}>
+          <input
+            type="text"
+            className="input"
+            placeholder="Název nového presetu (např. Benchmark 1080p)…"
+            value={presetNameInput}
+            onChange={(e) => setPresetNameInput(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn-sea"
+            disabled={saving || presetNameInput.trim().length === 0}
+            onClick={() => {
+              const name = presetNameInput.trim();
+              if (!name) return;
+              const nextPreset: LaunchPreset = {
+                id: `preset-${Date.now()}`,
+                name,
+                port: config.port,
+                profileId: config.defaultProfileId ?? (config.profileMode === 'isolated' ? 'isolated' : 'system'),
+                benchmarkUnboundedFps: config.benchmarkUnboundedFps,
+                benchmarkDisableVsync: config.benchmarkDisableVsync,
+                benchmarkWindowSize: config.benchmarkWindowSize,
+                friendMode: config.friendMode,
+                developerMode: Boolean(config.developerMode),
+              };
+              setPresetNameInput('');
+              void commitConfig({ launchPresets: [...(config.launchPresets ?? []), nextPreset] });
+            }}
+          >
+            Uložit aktuální jako preset
+          </button>
+        </div>
+
+        {(config.launchPresets ?? []).length === 0 ? (
+          <div className="empty-state">Zatím nemáte uložený žádný preset nastavení.</div>
+        ) : (
+          <div className="list-stack">
+            {(config.launchPresets ?? []).map((preset) => (
+              <div key={preset.id} className="list-item" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                <div className="list-item-main">
+                  {renamingPresetId === preset.id ? (
+                    <div className="inline-group">
+                      <input
+                        type="text"
+                        className="input"
+                        value={renamePresetText}
+                        onChange={(e) => setRenamePresetText(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sea"
+                        onClick={() => {
+                          const nextName = renamePresetText.trim();
+                          if (!nextName) return;
+                          const next = (config.launchPresets ?? []).map((p) =>
+                            p.id === preset.id ? { ...p, name: nextName } : p
+                          );
+                          setRenamingPresetId(null);
+                          void commitConfig({ launchPresets: next });
+                        }}
+                      >
+                        Uložit
+                      </button>
+                      <button type="button" className="btn" onClick={() => setRenamingPresetId(null)}>
+                        Zrušit
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="list-item-title">{preset.name}</div>
+                  )}
+                  <div className="list-item-sub">
+                    Port {preset.port} · Profil: {preset.profileId}
+                    {preset.benchmarkUnboundedFps ? ' · Unbounded FPS' : ''}
+                    {preset.benchmarkDisableVsync ? ' · Bez V-Sync' : ''}
+                    {preset.friendMode ? ' · Pro kamaráda' : ''}
+                    {preset.developerMode ? ' · Vývojář' : ''}
+                  </div>
+                </div>
+                <div className="inline-group">
+                  <button
+                    type="button"
+                    className="btn btn-sea"
+                    disabled={saving}
+                    onClick={() => {
+                      void commitConfig({
+                        port: preset.port,
+                        defaultProfileId: preset.profileId,
+                        profileMode: preset.profileId === 'system' ? 'system' : 'isolated',
+                        benchmarkUnboundedFps: preset.benchmarkUnboundedFps,
+                        benchmarkDisableVsync: preset.benchmarkDisableVsync,
+                        benchmarkWindowSize: preset.benchmarkWindowSize,
+                        friendMode: preset.friendMode,
+                        developerMode: preset.developerMode,
+                      });
+                    }}
+                  >
+                    Použít
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setRenamingPresetId(preset.id);
+                      setRenamePresetText(preset.name);
+                    }}
+                  >
+                    Přejmenovat
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={saving}
+                    onClick={() => {
+                      const next = (config.launchPresets ?? []).filter((p) => p.id !== preset.id);
+                      void commitConfig({ launchPresets: next });
+                    }}
+                  >
+                    Smazat
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </>
   );
 }

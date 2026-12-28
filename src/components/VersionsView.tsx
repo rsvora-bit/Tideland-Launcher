@@ -24,6 +24,8 @@ interface VersionsViewProps {
   downloadProgress: DownloadProgressEvent | null;
   importingZip: boolean;
   onImportZip: () => void;
+  onImportBundle: () => void;
+  onExportBundle: (ver: InstalledVersion) => void;
   onActivateVersion: (id: string) => void;
   onTogglePinVersion: (id: string, pinned: boolean) => void;
   onUpdateVersionMeta: (id: string, customLabel: string | null, note: string | null) => Promise<void>;
@@ -53,6 +55,8 @@ export function VersionsView({
   downloadProgress,
   importingZip,
   onImportZip,
+  onImportBundle,
+  onExportBundle,
   onActivateVersion,
   onTogglePinVersion,
   onUpdateVersionMeta,
@@ -75,6 +79,7 @@ export function VersionsView({
   const [sourceFilter, setSourceFilter] = useState<'all' | 'branch' | 'github' | 'zip' | 'pinned'>('all');
   const [sortBy, setSortBy] = useState<'lastPlayed' | 'installedAt' | 'size' | 'name'>('installedAt');
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [portError, setPortError] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
   const [editNote, setEditNote] = useState('');
   const [portDrafts, setPortDrafts] = useState<Record<string, string>>({});
@@ -163,6 +168,14 @@ export function VersionsView({
             onClick={onImportZip}
           >
             {importingZip ? 'Rozbaluji archiv…' : '+ Importovat .zip build'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={importingZip}
+            onClick={onImportBundle}
+          >
+            + Importovat balíček
           </button>
         </div>
       </div>
@@ -461,6 +474,13 @@ export function VersionsView({
                       </button>
                       <button
                         type="button"
+                        className="btn"
+                        onClick={() => onExportBundle(ver)}
+                      >
+                        Exportovat balíček (.zip)
+                      </button>
+                      <button
+                        type="button"
                         className={`btn ${isActive ? '' : 'btn-sea'}`}
                         disabled={isActive}
                         onClick={() => onActivateVersion(ver.id)}
@@ -558,27 +578,33 @@ export function VersionsView({
                         type="button"
                         className="btn btn-sea"
                         onClick={() => {
-                          void onUpdateVersionMeta(
-                            ver.id,
-                            editLabel.trim() || null,
-                            editNote.trim() || null
-                          );
                           const rawPort = (portDrafts[ver.id] ?? '').trim();
                           const nextPorts = { ...(config.versionPorts ?? {}) };
                           if (!rawPort) {
                             delete nextPorts[ver.id];
                           } else {
                             const n = Number(rawPort);
-                            if (Number.isInteger(n) && n >= 1024 && n <= 65535) {
-                              nextPorts[ver.id] = n;
+                            if (!Number.isInteger(n) || n < 1024 || n > 65535) {
+                              setPortError(`Neplatný port "${rawPort}". Povoleno je 1024–65535.`);
+                              return;
                             }
+                            nextPorts[ver.id] = n;
                           }
-                          void onSaveConfig({ ...config, versionPorts: nextPorts });
-                          setEditingId(null);
+                          setPortError(null);
+                          void (async () => {
+                            await onUpdateVersionMeta(
+                              ver.id,
+                              editLabel.trim() || null,
+                              editNote.trim() || null
+                            );
+                            await onSaveConfig({ ...config, versionPorts: nextPorts });
+                            setEditingId(null);
+                          })();
                         }}
                       >
                         Uložit
                       </button>
+                      {portError && <span className="field-error">{portError}</span>}
                     </div>
                   )}
                 </div>

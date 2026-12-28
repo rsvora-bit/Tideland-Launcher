@@ -91,6 +91,7 @@ export const launcherApi = {
     assetName: string;
     downloadUrl: string;
     releaseNotes: string | null;
+    expectedSha256?: string | null;
   }) => invoke<InstalledVersion>('download_github_release_cmd', params),
   deleteVersion: (id: string) => invoke<void>('delete_version_cmd', { id }),
   verifyVersionIntegrity: (id: string) =>
@@ -106,6 +107,18 @@ export const launcherApi = {
   listBackups: () => invoke<SaveBackupEntry[]>('list_backups_cmd'),
   importBackup: (sourcePath: string) =>
     invoke<SaveBackupEntry>('import_backup_cmd', { sourcePath }),
+  setBackupLabel: (id: string, label: string | null) =>
+    invoke<void>('set_backup_label_cmd', { id, label }),
+  exportVersionBundle: (versionId: string, destZipPath: string) =>
+    invoke<import('../types').BundleExportResult>('export_version_bundle_cmd', {
+      versionId,
+      destZipPath,
+    }),
+  importVersionBundle: (bundleZipPath: string) =>
+    invoke<InstalledVersion>('import_version_bundle_cmd', { bundleZipPath }),
+  compareVersions: (idA: string, idB: string) =>
+    invoke<import('../types').VersionDiffReport>('compare_versions_cmd', { idA, idB }),
+  exportLogs: (destPath: string) => invoke<void>('export_logs_cmd', { destPath }),
   exportBackup: (id: string, destPath: string) =>
     invoke<void>('export_backup_cmd', { id, destPath }),
   deleteBackup: (id: string) => invoke<void>('delete_backup_cmd', { id }),

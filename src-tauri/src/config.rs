@@ -102,6 +102,33 @@ pub struct LauncherConfig {
     pub notify_on_build_complete: bool,
     #[serde(default)]
     pub developer_mode: bool,
+    #[serde(default)]
+    pub launch_presets: Vec<LaunchPreset>,
+    #[serde(default = "default_true")]
+    pub auto_backup_reminder_on_switch: bool,
+    #[serde(default)]
+    pub disk_limit_gb: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchPreset {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default = "default_profile_id")]
+    pub profile_id: String,
+    #[serde(default)]
+    pub benchmark_unbounded_fps: bool,
+    #[serde(default)]
+    pub benchmark_disable_vsync: bool,
+    #[serde(default)]
+    pub benchmark_window_size: BenchmarkWindowSize,
+    #[serde(default)]
+    pub friend_mode: bool,
+    #[serde(default)]
+    pub developer_mode: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +139,10 @@ pub struct ConfigLoadResult {
 
 fn default_port() -> u16 {
     DEFAULT_PORT
+}
+
+fn default_profile_id() -> String {
+    "system".to_string()
 }
 
 fn default_active_source() -> String {
@@ -169,6 +200,9 @@ impl Default for LauncherConfig {
             minimize_to_tray_on_close: false,
             notify_on_build_complete: true,
             developer_mode: false,
+            launch_presets: Vec::new(),
+            auto_backup_reminder_on_switch: true,
+            disk_limit_gb: None,
         }
     }
 }
@@ -470,24 +504,6 @@ pub fn save_config_atomic(path: &Path, config: &LauncherConfig) -> Result<(), Ap
         AppError::io("Nepodařilo se atomicky uložit config.json.", err)
     })?;
 
-    for (ver_id, port) in &config.version_ports {
-        if !is_safe_identifier(ver_id) || *port < 1024 {
-            return Err(AppError::invalid_input(
-                format!("Neplatný port ({port}) pro verzi '{ver_id}'."),
-                format!("versionPorts[{ver_id}]={port}"),
-            ));
-        }
-    }
-
-    for (ver_id, prof_id) in &config.version_profiles {
-        if !is_safe_identifier(ver_id) || !is_safe_identifier(prof_id) {
-            return Err(AppError::invalid_input(
-                format!("Neplatná vazba profilu '{prof_id}' pro verzi '{ver_id}'."),
-                format!("versionProfiles[{ver_id}]={prof_id}"),
-            ));
-        }
-    }
-
     Ok(())
 }
 
@@ -577,6 +593,9 @@ mod tests {
             minimize_to_tray_on_close: false,
             notify_on_build_complete: true,
             developer_mode: false,
+            launch_presets: Vec::new(),
+            auto_backup_reminder_on_switch: true,
+            disk_limit_gb: None,
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");
@@ -615,5 +634,37 @@ mod tests {
         let warn = res.warning.expect("warning expected");
         assert!(warn.contains("customBrowserPath"));
         assert!(!warn.contains("port="));
+    }
+
+    #[test]
+    fn launch_presets_and_v031_backward_compat() {
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.json");
+        let v031_json = r#"{"port":4173,"activeSource":"dev","developerMode":true}"#;
+        fs::write(&cfg_path, v031_json).expect("write");
+        let loaded = load_config_from_path(&cfg_path);
+        assert!(loaded.warning.is_none());
+        assert!(loaded.config.launch_presets.is_empty());
+        assert!(loaded.config.auto_backup_reminder_on_switch);
+        assert_eq!(loaded.config.disk_limit_gb, None);
+
+        let mut cfg = loaded.config;
+        cfg.launch_presets.push(LaunchPreset {
+            id: "p1".to_string(),
+            name: "RTX Benchmark".to_string(),
+            port: 4175,
+            profile_id: "isolated".to_string(),
+            benchmark_unbounded_fps: true,
+            benchmark_disable_vsync: true,
+            benchmark_window_size: BenchmarkWindowSize::W1920x1080,
+            friend_mode: false,
+            developer_mode: true,
+        });
+        cfg.disk_limit_gb = Some(10);
+        save_config_atomic(&cfg_path, &cfg).expect("save");
+        let reloaded = load_config_from_path(&cfg_path);
+        assert_eq!(reloaded.config.launch_presets.len(), 1);
+        assert_eq!(reloaded.config.launch_presets[0].name, "RTX Benchmark");
+        assert_eq!(reloaded.config.disk_limit_gb, Some(10));
     }
 }

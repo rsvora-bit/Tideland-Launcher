@@ -25,6 +25,8 @@ pub struct ServerStatus {
     pub source_label: Option<String>,
     pub root_dir: Option<String>,
     pub started_at: Option<String>,
+    #[serde(default)]
+    pub browser_running: bool,
 }
 
 pub struct ServerHandle {
@@ -47,6 +49,7 @@ impl ServerHandle {
             source_label: Some(self.source_label.clone()),
             root_dir: Some(self.root_dir.to_string_lossy().to_string()),
             started_at: Some(self.started_at.clone()),
+            browser_running: false,
         }
     }
 

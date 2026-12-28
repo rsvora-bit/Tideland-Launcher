@@ -46,6 +46,21 @@ export interface LauncherConfig {
   minimizeToTrayOnClose?: boolean;
   notifyOnBuildComplete?: boolean;
   developerMode?: boolean;
+  launchPresets?: LaunchPreset[];
+  autoBackupReminderOnSwitch?: boolean;
+  diskLimitGb?: number | null;
+}
+
+export interface LaunchPreset {
+  id: string;
+  name: string;
+  port: number;
+  profileId: string;
+  benchmarkUnboundedFps: boolean;
+  benchmarkDisableVsync: boolean;
+  benchmarkWindowSize: BenchmarkWindowSize;
+  friendMode: boolean;
+  developerMode: boolean;
 }
 
 export interface ServerStatus {
@@ -56,6 +71,7 @@ export interface ServerStatus {
   sourceLabel: string | null;
   rootDir: string | null;
   startedAt: string | null;
+  browserRunning?: boolean;
 }
 
 export interface DevRepoStatus {
@@ -104,6 +120,7 @@ export interface GithubReleaseAssetInfo {
   name: string;
   downloadUrl: string;
   sizeBytes: number;
+  sha256?: string | null;
 }
 
 export interface GithubReleaseInfo {
@@ -219,6 +236,7 @@ export interface SaveBackupEntry {
   sizeBytes: number;
   modifiedAt: string;
   metadata: SaveBackupMetadata;
+  label?: string | null;
 }
 
 export interface BrowserDetection {
@@ -310,4 +328,27 @@ export interface LauncherSnapshot {
   storage: StorageUsageStats;
   lastUpdates: UpdateCheckResult | null;
   configWarning: string | null;
+}
+
+export interface BundleExportResult {
+  path: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface VersionDiffReport {
+  idA: string;
+  idB: string;
+  addedFiles: string[];
+  removedFiles: string[];
+  changedFiles: string[];
+  sizeBytesA: number;
+  sizeBytesB: number;
+  sizeDeltaBytes: number;
+  fileCountA: number;
+  fileCountB: number;
+  installedAtA: string;
+  installedAtB: string;
+  commitShaA: string | null;
+  commitShaB: string | null;
 }

@@ -328,6 +328,7 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
     Ok(list)
 }
 
+#[derive(Debug, Clone)]
 pub struct VersionInstallOptions {
     pub display_name: Option<String>,
     pub version_label: Option<String>,
@@ -341,6 +342,54 @@ pub struct VersionInstallOptions {
     pub pinned: bool,
     pub release_notes: Option<String>,
     pub changelog_snapshot: Option<String>,
+    pub sha256: Option<String>,
+    pub checksum_status: Option<String>,
+}
+
+pub fn extract_zip_to_staging_dir(
+    zip_path: &Path,
+    versions_root: &Path,
+) -> Result<(PathBuf, PathBuf), AppError> {
+    if !zip_path.is_file() {
+        return Err(AppError::not_found(
+            "Vybraný .zip archiv neexistuje.",
+            zip_path.display().to_string(),
+        ));
+    }
+
+    let archive_meta = fs::metadata(zip_path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst velikost .zip archivu.", err))?;
+    if archive_meta.len() > MAX_ZIP_TOTAL_BYTES {
+        return Err(AppError::invalid_input(
+            "Archiv .zip překračuje povolený limit 1 GB.",
+            format!("zip_size={}", archive_meta.len()),
+        ));
+    }
+    check_free_disk_space_for_build(versions_root)?;
+    fs::create_dir_all(versions_root)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit složku verzí.", err))?;
+
+    let staging_dir = versions_root.join(format!(".tmp-extract-staging-{}", next_unique_tag()));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit dočasnou složku pro rozbalení.", err))?;
+
+    let extract_res = (|| -> Result<PathBuf, AppError> {
+        let file = fs::File::open(zip_path)
+            .map_err(|err| AppError::io("Nepodařilo se otevřít .zip archiv.", err))?;
+        extract_zip_reader_safely(file, &staging_dir)?;
+        detect_extracted_dist_root(&staging_dir)
+    })();
+
+    match extract_res {
+        Ok(source_dist) => Ok((staging_dir, source_dist)),
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            Err(err)
+        }
+    }
 }
 
 pub fn import_zip_build(
@@ -415,6 +464,8 @@ pub fn import_zip_build(
                 pinned: false,
                 release_notes,
                 changelog_snapshot: None,
+                sha256: None,
+                checksum_status: None,
             },
             true,
         )
@@ -515,8 +566,10 @@ fn finalize_version_from_dir(
         last_played_at: None,
         play_count: 0,
         playtime_seconds: 0,
-        checksum_status: Some("manifest".to_string()),
-        sha256: None,
+        checksum_status: opts
+            .checksum_status
+            .or_else(|| Some(if opts.sha256.is_some() { "verified" } else { "unverified" }.to_string())),
+        sha256: opts.sha256,
         file_count: Some(file_count),
     };
 
@@ -1767,9 +1820,15 @@ pub async fn download_github_release_asset(
     let release_name_owned = release_name.to_string();
     let tag_name_owned = tag_name.to_string();
     let asset_name_owned = asset_name.to_string();
+    let actual_sha256_owned = actual_sha256.clone();
+    let checksum_status_owned = if expected_sha256.is_some() {
+        "verified".to_string()
+    } else {
+        "unverified".to_string()
+    };
 
     let import_res = tokio::task::spawn_blocking(move || {
-        import_zip_build(
+        let mut temp_ver = import_zip_build(
             &tmp_zip_for_import,
             &versions_root_owned,
             Some(release_name_owned),
@@ -1778,7 +1837,21 @@ pub async fn download_github_release_asset(
             Some(tag_name_owned),
             Some(asset_name_owned),
             release_notes,
-        )
+        )?;
+        let ver_dir = versions_root_owned.join(&temp_ver.id);
+        let meta_path = ver_dir.join("meta.json");
+        if let Ok(raw) = fs::read_to_string(&meta_path) {
+            if let Ok(mut meta) =
+                serde_json::from_str::<VersionMetadataFile>(raw.trim_start_matches('\u{FEFF}'))
+            {
+                meta.sha256 = Some(actual_sha256_owned.clone());
+                meta.checksum_status = Some(checksum_status_owned.clone());
+                let _ = write_version_meta_atomic(&ver_dir, &meta);
+            }
+        }
+        temp_ver.sha256 = Some(actual_sha256_owned);
+        temp_ver.checksum_status = Some(checksum_status_owned);
+        Ok(temp_ver)
     })
     .await
     .map_err(|err| AppError::io("Selhalo rozbalení staženého buildu na vlákně.", err))?;
@@ -1863,6 +1936,289 @@ fn compute_dir_size(dir: &Path) -> Result<u64, AppError> {
         }
     }
     Ok(total)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleExportResult {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    base_dir: &Path,
+    current_dir: &Path,
+    prefix: &str,
+) -> Result<(), AppError> {
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let entries = fs::read_dir(current_dir)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst složku pro export balíčku.", err))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| AppError::io("Chyba při čtení položky balíčku.", err))?;
+        let path = entry.path();
+        let ft = entry
+            .file_type()
+            .map_err(|err| AppError::io("Chyba při čtení typu položky.", err))?;
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            add_dir_to_zip(zip, base_dir, &path, prefix)?;
+        } else if ft.is_file() {
+            let rel = path
+                .strip_prefix(base_dir)
+                .map_err(|err| AppError::io("Chyba relativní cesty v balíčku.", err.to_string()))?;
+            let zip_name = format!("{}/{}", prefix, rel.to_string_lossy().replace('\\', "/"));
+            zip.start_file(zip_name, options)
+                .map_err(|err| AppError::io("Nepodařilo se přidat soubor do .zip balíčku.", err))?;
+            let mut f = fs::File::open(&path)
+                .map_err(|err| AppError::io("Nepodařilo se otevřít soubor pro export.", err))?;
+            std::io::copy(&mut f, zip)
+                .map_err(|err| AppError::io("Nepodařilo se zapsat soubor do .zip balíčku.", err))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn export_version_bundle(
+    versions_root: &Path,
+    version_id: &str,
+    dest_zip_path: &Path,
+) -> Result<BundleExportResult, AppError> {
+    if !is_safe_identifier(version_id) {
+        return Err(AppError::invalid_input(
+            "Neplatný identifikátor verze pro export.",
+            version_id.to_string(),
+        ));
+    }
+    let version_dir = versions_root.join(version_id);
+    let dist_dir = version_dir.join("dist");
+    if !dist_dir.join("index.html").is_file() {
+        return Err(AppError::not_found(
+            "Vybraná verze neobsahuje platný build (dist/index.html).",
+            dist_dir.display().to_string(),
+        ));
+    }
+
+    let parent = dest_zip_path.parent().ok_or_else(|| {
+        AppError::invalid_input("Neplatná cílová cesta pro export balíčku.", dest_zip_path.display().to_string())
+    })?;
+    fs::create_dir_all(parent)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit cílovou složku pro export.", err))?;
+
+    let tmp_zip = parent.join(format!(".bundle-{}.zip.tmp", next_unique_tag()));
+    let write_res = (|| -> Result<(), AppError> {
+        let file = fs::File::create(&tmp_zip)
+            .map_err(|err| AppError::io("Nepodařilo se vytvořit dočasný .zip balíček.", err))?;
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+
+        for sidecar in ["meta.json", "manifest.json"] {
+            let p = version_dir.join(sidecar);
+            if p.is_file() {
+                zip.start_file(sidecar, options)
+                    .map_err(|err| AppError::io("Nepodařilo se přidat metadata do balíčku.", err))?;
+                let mut f = fs::File::open(&p)
+                    .map_err(|err| AppError::io("Nepodařilo se otevřít metadata pro export.", err))?;
+                std::io::copy(&mut f, &mut zip)
+                    .map_err(|err| AppError::io("Nepodařilo se zapsat metadata do balíčku.", err))?;
+            }
+        }
+
+        add_dir_to_zip(&mut zip, &dist_dir, &dist_dir, "dist")?;
+        zip.finish()
+            .map_err(|err| AppError::io("Nepodařilo se dokončit .zip balíček.", err))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_zip);
+        return Err(err);
+    }
+
+    fs::rename(&tmp_zip, dest_zip_path).map_err(|err| {
+        let _ = fs::remove_file(&tmp_zip);
+        AppError::io("Nepodařilo se uložit exportovaný .zip balíček.", err)
+    })?;
+
+    let size_bytes = fs::metadata(dest_zip_path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst velikost balíčku.", err))?
+        .len();
+    let sha256 = sha256_file_hex(dest_zip_path)?;
+
+    Ok(BundleExportResult {
+        path: dest_zip_path.display().to_string(),
+        size_bytes,
+        sha256,
+    })
+}
+
+pub fn import_version_bundle(
+    bundle_zip_path: &Path,
+    versions_root: &Path,
+) -> Result<InstalledVersion, AppError> {
+    let (staging_dir, source_dist) = extract_zip_to_staging_dir(bundle_zip_path, versions_root)?;
+    let meta_path = staging_dir.join("meta.json");
+    if !meta_path.is_file() {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return import_zip_build(
+            bundle_zip_path,
+            versions_root,
+            None,
+            None,
+            VersionSource::Zip,
+            None,
+            None,
+            None,
+        );
+    }
+
+    let res = (|| -> Result<InstalledVersion, AppError> {
+        let raw = fs::read_to_string(&meta_path)
+            .map_err(|err| AppError::io("Nepodařilo se přečíst meta.json z balíčku.", err))?;
+        let meta: VersionMetadataFile =
+            serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).map_err(|err| {
+                AppError::invalid_input("Poškozený meta.json v balíčku.", err.to_string())
+            })?;
+        let safe_id = allocate_unique_version_id(versions_root, &meta.name);
+        finalize_version_from_dir(
+            &source_dist,
+            versions_root,
+            &safe_id,
+            VersionInstallOptions {
+                display_name: Some(meta.name),
+                version_label: Some(meta.version),
+                source: meta.source,
+                release_tag: meta.release_tag,
+                asset_name: meta.asset_name,
+                branch: meta.branch,
+                commit_sha: meta.commit_sha,
+                commit_message: meta.commit_message,
+                commit_date: meta.commit_date,
+                pinned: false,
+                release_notes: meta.release_notes,
+                changelog_snapshot: meta.changelog_snapshot,
+                sha256: meta.sha256,
+                checksum_status: meta.checksum_status,
+            },
+            true,
+        )
+    })();
+
+    let _ = fs::remove_dir_all(&staging_dir);
+    res
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionDiffReport {
+    pub id_a: String,
+    pub id_b: String,
+    pub added_files: Vec<String>,
+    pub removed_files: Vec<String>,
+    pub changed_files: Vec<String>,
+    pub size_bytes_a: u64,
+    pub size_bytes_b: u64,
+    pub size_delta_bytes: i64,
+    pub file_count_a: usize,
+    pub file_count_b: usize,
+    pub installed_at_a: String,
+    pub installed_at_b: String,
+    pub commit_sha_a: Option<String>,
+    pub commit_sha_b: Option<String>,
+}
+
+fn load_manifest_for_diff(version_dir: &Path) -> Result<VersionManifest, AppError> {
+    let manifest_path = version_dir.join("manifest.json");
+    if manifest_path.is_file() {
+        let raw = fs::read_to_string(&manifest_path)
+            .map_err(|err| AppError::io("Nepodařilo se přečíst manifest.json.", err))?;
+        return serde_json::from_str::<VersionManifest>(raw.trim_start_matches('\u{FEFF}'))
+            .map_err(|err| AppError::invalid_input("Poškozený manifest.json.", err.to_string()));
+    }
+    Err(AppError::not_found(
+        "Pro porovnání musí mít oba buildy vytvořený manifest.json (spusťte Ověřit soubory).",
+        manifest_path.display().to_string(),
+    ))
+}
+
+pub fn compare_versions(
+    versions_root: &Path,
+    id_a: &str,
+    id_b: &str,
+) -> Result<VersionDiffReport, AppError> {
+    if !is_safe_identifier(id_a) || !is_safe_identifier(id_b) {
+        return Err(AppError::invalid_input(
+            "Neplatný identifikátor verze pro porovnání.",
+            format!("{id_a} vs {id_b}"),
+        ));
+    }
+    let dir_a = versions_root.join(id_a);
+    let dir_b = versions_root.join(id_b);
+
+    let read_meta = |d: &Path| -> Result<VersionMetadataFile, AppError> {
+        let raw = fs::read_to_string(d.join("meta.json"))
+            .map_err(|err| AppError::io("Nepodařilo se přečíst meta.json verze.", err))?;
+        serde_json::from_str::<VersionMetadataFile>(raw.trim_start_matches('\u{FEFF}'))
+            .map_err(|err| AppError::invalid_input("Poškozený meta.json verze.", err.to_string()))
+    };
+
+    let meta_a = read_meta(&dir_a)?;
+    let meta_b = read_meta(&dir_b)?;
+    let man_a = load_manifest_for_diff(&dir_a)?;
+    let man_b = load_manifest_for_diff(&dir_b)?;
+
+    let map_a: std::collections::HashMap<String, &ManifestFileEntry> =
+        man_a.files.iter().map(|f| (f.path.clone(), f)).collect();
+    let map_b: std::collections::HashMap<String, &ManifestFileEntry> =
+        man_b.files.iter().map(|f| (f.path.clone(), f)).collect();
+
+    let mut added_files = Vec::new();
+    let mut removed_files = Vec::new();
+    let mut changed_files = Vec::new();
+
+    for (path, entry_b) in &map_b {
+        match map_a.get(path) {
+            None => added_files.push(path.clone()),
+            Some(entry_a) => {
+                if entry_a.sha256 != entry_b.sha256 || entry_a.size_bytes != entry_b.size_bytes {
+                    changed_files.push(path.clone());
+                }
+            }
+        }
+    }
+    for path in map_a.keys() {
+        if !map_b.contains_key(path) {
+            removed_files.push(path.clone());
+        }
+    }
+
+    added_files.sort();
+    removed_files.sort();
+    changed_files.sort();
+
+    let size_delta_bytes = (man_b.total_bytes as i64).saturating_sub(man_a.total_bytes as i64);
+
+    Ok(VersionDiffReport {
+        id_a: id_a.to_string(),
+        id_b: id_b.to_string(),
+        added_files,
+        removed_files,
+        changed_files,
+        size_bytes_a: man_a.total_bytes,
+        size_bytes_b: man_b.total_bytes,
+        size_delta_bytes,
+        file_count_a: man_a.file_count,
+        file_count_b: man_b.file_count,
+        installed_at_a: meta_a.installed_at,
+        installed_at_b: meta_b.installed_at,
+        commit_sha_a: meta_a.commit_sha,
+        commit_sha_b: meta_b.commit_sha,
+    })
 }
 
 #[cfg(test)]
@@ -2248,6 +2604,8 @@ mod tests {
                 pinned: false,
                 release_notes: None,
                 changelog_snapshot: None,
+                sha256: None,
+                checksum_status: None,
             },
         )
         .expect("install");
@@ -2307,5 +2665,94 @@ mod tests {
             Some("aabbccdd00112233445566778899aabbccddeeff00112233445566778899aabb")
         );
         assert!(parse_sha256_digest(Some("sha256:short")).is_none());
+    }
+
+    #[test]
+    fn export_and_import_version_bundle_roundtrip() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let src_dist = dir.path().join("src_dist");
+        fs::create_dir_all(&src_dist).expect("mkdir");
+        fs::write(src_dist.join("index.html"), "<html>bundle</html>").expect("write");
+
+        let installed = install_dist_dir_as_version(
+            &src_dist,
+            &versions_root,
+            "bundle-src",
+            VersionInstallOptions {
+                display_name: Some("Bundle Src".to_string()),
+                version_label: Some("0.4.0".to_string()),
+                source: VersionSource::Branch,
+                release_tag: None,
+                asset_name: None,
+                branch: Some("main".to_string()),
+                commit_sha: Some("1234567890".to_string()),
+                commit_message: Some("init".to_string()),
+                commit_date: None,
+                pinned: false,
+                release_notes: None,
+                changelog_snapshot: None,
+                sha256: None,
+                checksum_status: None,
+            },
+        )
+        .expect("install");
+
+        let bundle_zip = dir.path().join("out").join("tideland-bundle.zip");
+        let exported = export_version_bundle(&versions_root, &installed.id, &bundle_zip)
+            .expect("export bundle");
+        assert!(exported.size_bytes > 0);
+        assert_eq!(exported.sha256.len(), 64);
+
+        let imported = import_version_bundle(&bundle_zip, &versions_root).expect("import bundle");
+        assert_ne!(imported.id, installed.id);
+        assert_eq!(imported.branch.as_deref(), Some("main"));
+        assert!(Path::new(&imported.dist_path).join("index.html").is_file());
+    }
+
+    #[test]
+    fn compare_versions_detects_added_removed_changed_files() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let dist_a = dir.path().join("dist_a");
+        let dist_b = dir.path().join("dist_b");
+        fs::create_dir_all(&dist_a).expect("mkdir a");
+        fs::create_dir_all(&dist_b).expect("mkdir b");
+
+        fs::write(dist_a.join("index.html"), "<html>A</html>").expect("write");
+        fs::write(dist_a.join("old.js"), "old").expect("write");
+
+        fs::write(dist_b.join("index.html"), "<html>B-changed</html>").expect("write");
+        fs::write(dist_b.join("new.js"), "new").expect("write");
+
+        let opts_a = VersionInstallOptions {
+            display_name: Some("A".to_string()),
+            version_label: Some("1.0".to_string()),
+            source: VersionSource::Zip,
+            release_tag: None,
+            asset_name: None,
+            branch: None,
+            commit_sha: None,
+            commit_message: None,
+            commit_date: None,
+            pinned: false,
+            release_notes: None,
+            changelog_snapshot: None,
+            sha256: None,
+            checksum_status: None,
+        };
+        let opts_b = VersionInstallOptions {
+            display_name: Some("B".to_string()),
+            ..opts_a.clone()
+        };
+        let va = install_dist_dir_as_version(&dist_a, &versions_root, "slot-a", opts_a)
+            .expect("install a");
+        let vb = install_dist_dir_as_version(&dist_b, &versions_root, "slot-b", opts_b)
+            .expect("install b");
+
+        let diff = compare_versions(&versions_root, &va.id, &vb.id).expect("compare");
+        assert_eq!(diff.added_files, vec!["new.js".to_string()]);
+        assert_eq!(diff.removed_files, vec!["old.js".to_string()]);
+        assert_eq!(diff.changed_files, vec!["index.html".to_string()]);
     }
 }

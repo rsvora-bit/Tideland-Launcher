@@ -145,6 +145,12 @@ export function ActionDock({
           </div>
         )}
 
+        {!buildRunning && server.running && (
+          <span className={`badge ${server.browserRunning ? 'badge-sea' : ''}`}>
+            {server.browserRunning ? 'Hra běží' : 'Běží jen server'}
+          </span>
+        )}
+
         {!buildRunning && downloadProgress && downloadProgress.phase !== 'done' && (
           <div className="inline-group">
             <div className="progress-track" aria-label="Průběh stahování">

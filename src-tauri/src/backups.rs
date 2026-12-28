@@ -40,6 +40,44 @@ pub struct SaveBackupEntry {
     pub size_bytes: u64,
     pub modified_at: String,
     pub metadata: SaveBackupMetadata,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+fn read_backup_labels(backups_root: &Path) -> std::collections::HashMap<String, String> {
+    let path = backups_root.join(".labels.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return std::collections::HashMap::new();
+    };
+    serde_json::from_str::<std::collections::HashMap<String, String>>(raw.trim_start_matches('\u{FEFF}'))
+        .unwrap_or_default()
+}
+
+pub fn set_backup_label(
+    backups_root: &Path,
+    id: &str,
+    label: Option<String>,
+) -> Result<(), AppError> {
+    let _target = resolve_backup_path(backups_root, id)?;
+    let mut labels = read_backup_labels(backups_root);
+    let cleaned = label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(val) = cleaned {
+        labels.insert(id.to_string(), val);
+    } else {
+        labels.remove(id);
+    }
+    let json = serde_json::to_string_pretty(&labels)
+        .map_err(|err| AppError::io("Nepodařilo se serializovat štítky záloh.", err))?;
+    let tmp_path = backups_root.join(format!(".labels.{}.tmp", std::process::id()));
+    fs::write(&tmp_path, json.as_bytes())
+        .map_err(|err| AppError::io("Nepodařilo se zapsat štítky záloh.", err))?;
+    fs::rename(&tmp_path, backups_root.join(".labels.json")).map_err(|err| {
+        let _ = fs::remove_file(&tmp_path);
+        AppError::io("Nepodařilo se uložit štítky záloh.", err)
+    })?;
+    Ok(())
 }
 
 pub fn list_backups(backups_root: &Path) -> Result<Vec<SaveBackupEntry>, AppError> {
@@ -61,6 +99,14 @@ pub fn list_backups(backups_root: &Path) -> Result<Vec<SaveBackupEntry>, AppErro
         if !path.is_file() {
             continue;
         }
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.starts_with('.'))
+            .unwrap_or(false)
+        {
+            continue;
+        }
         let is_json = path
             .extension()
             .and_then(|e| e.to_str())
@@ -79,6 +125,11 @@ pub fn list_backups(backups_root: &Path) -> Result<Vec<SaveBackupEntry>, AppErro
         guard.retain(|cached_path, _| {
             !cached_path.starts_with(backups_root) || seen_paths.contains(cached_path)
         });
+    }
+
+    let labels = read_backup_labels(backups_root);
+    for item in &mut result {
+        item.label = labels.get(&item.id).cloned();
     }
 
     result.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
@@ -300,6 +351,7 @@ fn inspect_backup_file_with_meta(
         size_bytes: meta.len(),
         modified_at,
         metadata,
+        label: None,
     })
 }
 

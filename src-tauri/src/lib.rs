@@ -16,7 +16,7 @@ use branches::{
     check_updates, list_remote_branches, start_branch_snapshot_build, start_tag_snapshot_build,
     BranchBuildContext, RemoteBranchInfo, UpdateCaches, UpdateCheckResult,
 };
-use browser::{launch_browser_app, BrowserLaunchResult};
+use browser::{launch_browser_app_with_tracker, BrowserLaunchResult};
 use changelog::{
     is_allowed_tideland_github_url, parse_changelog_text, preview_release_notes, read_dev_changelog,
     StructuredChangelog,
@@ -102,6 +102,7 @@ pub struct AppState {
     pub last_updates: Arc<AsyncMutex<Option<UpdateCheckResult>>>,
     pub cached_dir_sizes: Arc<Mutex<Option<DetailedStorageSizes>>>,
     pub active_play_session: Arc<Mutex<Option<(String, std::time::Instant)>>>,
+    pub active_browser_pid: Arc<Mutex<Option<u32>>>,
     pub quitting: Arc<AtomicBool>,
     logs: Arc<Mutex<LogStore>>,
 }
@@ -156,6 +157,7 @@ impl AppState {
             last_updates: Arc::new(AsyncMutex::new(None)),
             cached_dir_sizes: Arc::new(Mutex::new(None)),
             active_play_session: Arc::new(Mutex::new(None)),
+            active_browser_pid: Arc::new(Mutex::new(None)),
             quitting: Arc::new(AtomicBool::new(false)),
             logs: Arc::new(Mutex::new(LogStore {
                 next_id,
@@ -364,6 +366,7 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
                 source_label: None,
                 root_dir: None,
                 started_at: None,
+                browser_running: false,
             })
     };
 
@@ -662,6 +665,24 @@ async fn check_updates_cmd(
     Ok(res)
 }
 
+fn maybe_notify_build_result(app: &AppHandle, state: &AppState, title: &str, body: &str) {
+    let notify_enabled = read_config_clone(state)
+        .map(|c| c.notify_on_build_complete)
+        .unwrap_or(false);
+    if !notify_enabled {
+        return;
+    }
+    let is_focused = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    if is_focused {
+        return;
+    }
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
 #[tauri::command]
 async fn build_branch_snapshot_cmd(
     app: AppHandle,
@@ -680,7 +701,22 @@ async fn build_branch_snapshot_cmd(
         force_npm_ci: false,
         replace_slot_id: None,
     };
-    start_branch_snapshot_build(app, build_ctx, branch, sink).await
+    let res = start_branch_snapshot_build(app.clone(), build_ctx, branch.clone(), sink).await;
+    match &res {
+        Ok(()) => maybe_notify_build_result(
+            &app,
+            &state,
+            "Tideland Launcher",
+            &format!("Build větve {branch} byl dokončen."),
+        ),
+        Err(err) => maybe_notify_build_result(
+            &app,
+            &state,
+            "Tideland Launcher — chyba buildu",
+            &err.message,
+        ),
+    }
+    res
 }
 
 #[tauri::command]
@@ -703,7 +739,30 @@ async fn build_tag_snapshot_cmd(
         force_npm_ci: false,
         replace_slot_id: None,
     };
-    start_tag_snapshot_build(app, build_ctx, tag, release_name, release_notes, sink).await
+    let res = start_tag_snapshot_build(
+        app.clone(),
+        build_ctx,
+        tag.clone(),
+        release_name,
+        release_notes,
+        sink,
+    )
+    .await;
+    match &res {
+        Ok(()) => maybe_notify_build_result(
+            &app,
+            &state,
+            "Tideland Launcher",
+            &format!("Instalace vydání {tag} byla dokončena."),
+        ),
+        Err(err) => maybe_notify_build_result(
+            &app,
+            &state,
+            "Tideland Launcher — chyba instalace",
+            &err.message,
+        ),
+    }
+    res
 }
 
 async fn ensure_server_running_inner(
@@ -812,6 +871,7 @@ async fn stop_server(
         source_label: None,
         root_dir: None,
         started_at: None,
+        browser_running: state.active_browser_pid.lock().map(|g| g.is_some()).unwrap_or(false),
     })
 }
 
@@ -836,7 +896,7 @@ async fn launch_resolved_game(
         .map(|p| (p.mode, Some(p.id.as_str())))
         .unwrap_or((cfg.profile_mode, None));
 
-    let result = launch_browser_app(
+    let result = launch_browser_app_with_tracker(
         &state.app_data_dir,
         port,
         cfg.browser_choice,
@@ -846,6 +906,7 @@ async fn launch_resolved_game(
         cfg.benchmark_unbounded_fps,
         cfg.benchmark_disable_vsync,
         cfg.benchmark_window_size,
+        Some(state.active_browser_pid.clone()),
     )?;
 
     if let Some(ver_id) = cfg.active_source.strip_prefix("version:") {
@@ -1057,13 +1118,14 @@ async fn download_github_release_cmd(
     asset_name: String,
     download_url: String,
     release_notes: Option<String>,
+    expected_sha256: Option<String>,
 ) -> Result<InstalledVersion, AppError> {
     state.append_log(
         Some(&app),
         "info",
         &format!("Zahájeno stahování {asset_name} pro release {tag_name}…"),
     );
-    let installed = download_github_release_asset(
+    let installed = match download_github_release_asset(
         &app,
         &state.versions_dir(),
         &tag_name,
@@ -1071,14 +1133,32 @@ async fn download_github_release_cmd(
         &asset_name,
         &download_url,
         release_notes,
-        None,
+        expected_sha256.as_deref(),
     )
-    .await?;
+    .await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            maybe_notify_build_result(
+                &app,
+                &state,
+                "Tideland Launcher — chyba stahování",
+                &err.message,
+            );
+            return Err(err);
+        }
+    };
     state.invalidate_storage_cache();
     state.append_log(
         Some(&app),
         "info",
         &format!("Release {tag_name} úspěšně nainstalován jako {}.", installed.id),
+    );
+    maybe_notify_build_result(
+        &app,
+        &state,
+        "Tideland Launcher",
+        &format!("Release {tag_name} byl stažen a nainstalován."),
     );
     Ok(installed)
 }
@@ -1262,18 +1342,18 @@ async fn reinstall_version_cmd(
             let temp_id = temp_ver.id.clone();
             let temp_dist = PathBuf::from(&temp_ver.dist_path);
             tokio::task::spawn_blocking(move || -> Result<(), AppError> {
-                replace_version_dist_preserving_meta(
+                let res = replace_version_dist_preserving_meta(
                     &versions_dir2,
                     &id,
                     &temp_dist,
-                    false,
+                    true,
                     None,
                     None,
                     None,
                     temp_ver.checksum_status,
-                )?;
+                );
                 let _ = delete_installed_version(&versions_dir2, &temp_id, None);
-                Ok(())
+                res.map(|_| ())
             })
             .await
             .map_err(|err| AppError::io("Chyba při dokončení reinstalace z GitHubu.", err))??;
@@ -1293,30 +1373,20 @@ async fn reinstall_version_cmd(
                 .to_string();
             let versions_dir2 = state.versions_dir();
             tokio::task::spawn_blocking(move || -> Result<(), AppError> {
-                let temp_ver = import_zip_build(
-                    Path::new(&raw_zip),
-                    &versions_dir2,
-                    None,
-                    None,
-                    VersionSource::Zip,
-                    None,
-                    None,
-                    None,
-                )?;
-                let temp_id = temp_ver.id.clone();
-                let temp_dist = PathBuf::from(&temp_ver.dist_path);
-                replace_version_dist_preserving_meta(
+                let (staging_dir, source_dist) =
+                    crate::versions::extract_zip_to_staging_dir(Path::new(&raw_zip), &versions_dir2)?;
+                let res = replace_version_dist_preserving_meta(
                     &versions_dir2,
                     &id,
-                    &temp_dist,
-                    false,
+                    &source_dist,
+                    true,
                     None,
                     None,
                     None,
-                    Some("manifest".to_string()),
-                )?;
-                let _ = delete_installed_version(&versions_dir2, &temp_id, None);
-                Ok(())
+                    Some("unverified".to_string()),
+                );
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                res.map(|_| ())
             })
             .await
             .map_err(|err| AppError::io("Chyba při reinstalaci ze .zip archivu.", err))??;
@@ -1474,6 +1544,80 @@ async fn import_backup_cmd(
         &format!("Naimportována záloha savu: {}", entry.file_name),
     );
     Ok(entry)
+}
+
+#[tauri::command]
+async fn compare_versions_cmd(
+    state: State<'_, AppState>,
+    id_a: String,
+    id_b: String,
+) -> Result<crate::versions::VersionDiffReport, AppError> {
+    let versions_dir = state.versions_dir();
+    tokio::task::spawn_blocking(move || crate::versions::compare_versions(&versions_dir, &id_a, &id_b))
+        .await
+        .map_err(|err| AppError::io("Chyba při porovnávání buildů.", err))?
+}
+
+#[tauri::command]
+async fn export_version_bundle_cmd(
+    state: State<'_, AppState>,
+    version_id: String,
+    dest_zip_path: String,
+) -> Result<crate::versions::BundleExportResult, AppError> {
+    let versions_dir = state.versions_dir();
+    tokio::task::spawn_blocking(move || {
+        crate::versions::export_version_bundle(&versions_dir, &version_id, Path::new(&dest_zip_path))
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při exportu offline balíčku.", err))?
+}
+
+#[tauri::command]
+async fn import_version_bundle_cmd(
+    state: State<'_, AppState>,
+    bundle_zip_path: String,
+) -> Result<InstalledVersion, AppError> {
+    let versions_dir = state.versions_dir();
+    let installed = tokio::task::spawn_blocking(move || {
+        crate::versions::import_version_bundle(Path::new(&bundle_zip_path), &versions_dir)
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při importu offline balíčku.", err))??;
+    state.invalidate_storage_cache();
+    Ok(installed)
+}
+
+#[tauri::command]
+async fn export_logs_cmd(state: State<'_, AppState>, dest_path: String) -> Result<(), AppError> {
+    let entries = state
+        .logs
+        .lock()
+        .map(|g| g.entries.iter().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut lines = Vec::with_capacity(entries.len());
+    for e in entries {
+        let sanitized = sanitize_path_str(&e.message);
+        lines.push(format!("[{}] [{}] {}", e.timestamp, e.level.to_uppercase(), sanitized));
+    }
+    let content = lines.join("\n");
+    tokio::task::spawn_blocking(move || {
+        fs::write(&dest_path, content.as_bytes())
+            .map_err(|err| AppError::io("Nepodařilo se uložit exportované logy.", err))
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při exportu logů.", err))?
+}
+
+#[tauri::command]
+async fn set_backup_label_cmd(
+    state: State<'_, AppState>,
+    id: String,
+    label: Option<String>,
+) -> Result<(), AppError> {
+    let backups_dir = state.backups_dir();
+    tokio::task::spawn_blocking(move || crate::backups::set_backup_label(&backups_dir, &id, label))
+        .await
+        .map_err(|err| AppError::io("Chyba při ukládání štítku zálohy.", err))?
 }
 
 #[tauri::command]
@@ -2164,6 +2308,11 @@ pub fn run() {
             clear_git_cache_cmd,
             list_backups_cmd,
             import_backup_cmd,
+            compare_versions_cmd,
+            export_version_bundle_cmd,
+            import_version_bundle_cmd,
+            export_logs_cmd,
+            set_backup_label_cmd,
             export_backup_cmd,
             delete_backup_cmd,
             read_benchmark_json_cmd,

@@ -5,12 +5,13 @@ interface LogDrawerProps {
   open: boolean;
   logs: LogEntry[];
   onClear: () => void;
+  onExportLogs: () => void;
   onClose: () => void;
 }
 
 type LogFilter = 'all' | 'error' | 'warn' | 'build';
 
-export function LogDrawer({ open, logs, onClear, onClose }: LogDrawerProps) {
+export function LogDrawer({ open, logs, onClear, onExportLogs, onClose }: LogDrawerProps) {
   const [filter, setFilter] = useState<LogFilter>('all');
   const [copied, setCopied] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -82,6 +83,9 @@ export function LogDrawer({ open, logs, onClear, onClose }: LogDrawerProps) {
         <div className="inline-group">
           <button type="button" className="btn" onClick={handleCopy} disabled={filtered.length === 0}>
             {copied ? 'Zkopírováno' : 'Kopírovat'}
+          </button>
+          <button type="button" className="btn" onClick={onExportLogs} disabled={logs.length === 0}>
+            Exportovat (.txt)
           </button>
           <button type="button" className="btn" onClick={onClear} disabled={logs.length === 0}>
             Vyčistit

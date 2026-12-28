@@ -29,6 +29,7 @@ interface HomeViewProps {
   onBuildBranch: (branch: string) => void;
   onGoToVersions: () => void;
   onOpenReleaseUrl: (url: string) => void;
+  onApplyPreset: (preset: import('../types').LaunchPreset) => void;
   onRetry: () => void;
 }
 
@@ -49,6 +50,7 @@ export function HomeView({
   onBuildBranch,
   onGoToVersions,
   onOpenReleaseUrl,
+  onApplyPreset,
   onRetry,
 }: HomeViewProps) {
   const [expandedChangelogOpen, setExpandedChangelogOpen] = useState(false);
@@ -332,6 +334,29 @@ export function HomeView({
             >
               <span>Lokální složka dev</span>
             </button>
+          )}
+
+          {devMode && (config.launchPresets ?? []).length > 0 && (
+            <select
+              className="select"
+              aria-label="Rychlý preset nastavení"
+              value=""
+              onChange={(e) => {
+                const preset = (config.launchPresets ?? []).find((p) => p.id === e.target.value);
+                if (preset) {
+                  void onApplyPreset(preset);
+                }
+              }}
+            >
+              <option value="" disabled>
+                Preset nastavení…
+              </option>
+              {(config.launchPresets ?? []).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
           )}
         </div>
 
