@@ -15,6 +15,7 @@ import type {
   LogEntry,
   RemoteBranchInfo,
   SaveBackupEntry,
+  SavedBenchmarkRun,
   ServerStatus,
   StructuredChangelog,
   UpdateCheckResult,
@@ -106,6 +107,13 @@ export const launcherApi = {
   exportBackup: (id: string, destPath: string) =>
     invoke<void>('export_backup_cmd', { id, destPath }),
   deleteBackup: (id: string) => invoke<void>('delete_backup_cmd', { id }),
+  readBenchmarkJson: (path: string) =>
+    invoke<unknown>('read_benchmark_json_cmd', { path }),
+  listBenchmarks: () => invoke<SavedBenchmarkRun[]>('list_benchmarks_cmd'),
+  saveBenchmarkRun: (label: string, versionTag: string | null, data: unknown) =>
+    invoke<SavedBenchmarkRun>('save_benchmark_cmd', { label, versionTag, data }),
+  deleteBenchmarkRun: (id: string) =>
+    invoke<void>('delete_benchmark_cmd', { id }),
   exportDiagnostics: (destPath: string) =>
     invoke<void>('export_diagnostics_cmd', { destPath }),
   openFolder: (

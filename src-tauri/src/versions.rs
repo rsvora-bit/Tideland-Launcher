@@ -192,6 +192,8 @@ pub struct GithubReleaseAssetInfo {
     pub name: String,
     pub download_url: String,
     pub size_bytes: u64,
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +239,18 @@ struct ApiGithubAsset {
     name: String,
     browser_download_url: String,
     size: u64,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+fn parse_sha256_digest(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    let hex = s.strip_prefix("sha256:").unwrap_or(s).trim();
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
 }
 
 pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVersion>, AppError> {
@@ -1512,6 +1526,7 @@ pub async fn fetch_github_releases(
                     name: a.name.clone(),
                     download_url: a.browser_download_url.clone(),
                     size_bytes: a.size,
+                    sha256: parse_sha256_digest(a.digest.as_deref()),
                 });
 
             let status_note = if let Some(asset) = &preferred_zip {
@@ -1595,11 +1610,12 @@ pub async fn download_github_release_asset(
     let tmp_zip = versions_root.join(format!(".tmp-dl-{}.zip", next_unique_tag()));
     let _ = tokio::fs::remove_file(&tmp_zip).await;
 
-    let download_res: Result<u64, AppError> = async {
+    let download_res: Result<(u64, String), AppError> = async {
         let mut out = tokio::fs::File::create(&tmp_zip)
             .await
             .map_err(|err| AppError::io("Nepodařilo se vytvořit dočasný soubor pro stažení.", err))?;
         let mut downloaded: u64 = 0;
+        let mut hasher = Sha256::new();
         let mut stream = resp.bytes_stream();
         let mut last_emit = Instant::now() - Duration::from_millis(200);
         let mut last_percent: Option<u8> = None;
@@ -1615,6 +1631,7 @@ pub async fn download_github_release_asset(
                     format!("downloaded={downloaded}"),
                 ));
             }
+            hasher.update(&chunk);
             out.write_all(&chunk)
                 .await
                 .map_err(|err| AppError::io("Nepodařilo se zapsat stažená data na disk.", err))?;
@@ -1646,12 +1663,18 @@ pub async fn download_github_release_asset(
         out.sync_all()
             .await
             .map_err(|err| AppError::io("Nepodařilo se uložit stažený .zip soubor.", err))?;
-        Ok(downloaded)
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(hex, "{b:02x}");
+        }
+        Ok((downloaded, hex))
     }
     .await;
 
-    let downloaded_bytes = match download_res {
-        Ok(n) => n,
+    let (downloaded_bytes, _actual_sha256) = match download_res {
+        Ok(pair) => pair,
         Err(err) => {
             let _ = tokio::fs::remove_file(&tmp_zip).await;
             return Err(err);

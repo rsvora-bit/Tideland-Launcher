@@ -3,6 +3,7 @@ import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialo
 import { formatBytes, launcherApi, normalizeAppError } from './api/launcher';
 import { ActionDock } from './components/ActionDock';
 import { BackupsView } from './components/BackupsView';
+import { BenchmarksView } from './components/BenchmarksView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { HomeView } from './components/HomeView';
 import { LogDrawer } from './components/LogDrawer';
@@ -20,6 +21,7 @@ import type {
   LogEntry,
   ProfileMode,
   SaveBackupEntry,
+  SavedBenchmarkRun,
   TabId,
   UpdateCheckResult,
 } from './types';
@@ -72,6 +74,7 @@ export function App() {
   const [updates, setUpdates] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressEvent | null>(null);
+  const [benchmarks, setBenchmarks] = useState<SavedBenchmarkRun[]>([]);
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -98,13 +101,15 @@ export function App() {
         setLoadError(null);
       }
       try {
-        const [snap, initialLogs] = await Promise.all([
+        const [snap, initialLogs, benchList] = await Promise.all([
           launcherApi.getSnapshot(),
           launcherApi.getLogs(),
+          launcherApi.listBenchmarks().catch(() => [] as SavedBenchmarkRun[]),
         ]);
         setSnapshot(snap);
         setBuildRunning(snap.buildRunning);
         setLogs(initialLogs);
+        setBenchmarks(benchList);
         if (snap.lastUpdates) {
           setUpdates(snap.lastUpdates);
         }
@@ -826,6 +831,14 @@ export function App() {
               onBuildBranch={handleBuildBranch}
               onClearGitCache={(mode) => void handleClearGitCache(mode)}
               onOpenFolder={handleOpenFolder}
+            />
+          )}
+
+          {activeTab === 'benchmarks' && !config.friendMode && (
+            <BenchmarksView
+              savedRuns={benchmarks}
+              onRefresh={() => void loadSnapshot({ silent: true })}
+              onError={showError}
             />
           )}
 

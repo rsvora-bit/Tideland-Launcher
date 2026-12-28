@@ -1,4 +1,5 @@
 mod backups;
+mod benchmarks;
 mod branches;
 mod browser;
 mod changelog;
@@ -1651,6 +1652,50 @@ async fn export_diagnostics_cmd(
 }
 
 #[tauri::command]
+async fn read_benchmark_json_cmd(path: String) -> Result<serde_json::Value, AppError> {
+    let p = PathBuf::from(path.trim());
+    tokio::task::spawn_blocking(move || benchmarks::read_benchmark_json(&p))
+        .await
+        .map_err(|err| AppError::io("Chyba při čtení benchmarku.", err))?
+}
+
+#[tauri::command]
+async fn list_benchmarks_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<benchmarks::SavedBenchmarkRun>, AppError> {
+    let dir = state.app_data_dir.join("benchmarks");
+    tokio::task::spawn_blocking(move || benchmarks::list_saved_benchmarks(&dir))
+        .await
+        .map_err(|err| AppError::io("Chyba při načítání historie benchmarků.", err))?
+}
+
+#[tauri::command]
+async fn save_benchmark_cmd(
+    state: State<'_, AppState>,
+    label: String,
+    version_tag: Option<String>,
+    data: serde_json::Value,
+) -> Result<benchmarks::SavedBenchmarkRun, AppError> {
+    let dir = state.app_data_dir.join("benchmarks");
+    tokio::task::spawn_blocking(move || {
+        benchmarks::save_benchmark_run(&dir, label, version_tag, data)
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při ukládání benchmarku.", err))?
+}
+
+#[tauri::command]
+async fn delete_benchmark_cmd(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), AppError> {
+    let dir = state.app_data_dir.join("benchmarks");
+    tokio::task::spawn_blocking(move || benchmarks::delete_saved_benchmark(&dir, &id))
+        .await
+        .map_err(|err| AppError::io("Chyba při mazání benchmarku.", err))?
+}
+
+#[tauri::command]
 async fn open_folder(state: State<'_, AppState>, target: String) -> Result<(), AppError> {
     let path = match target.as_str() {
         "data" => state.app_data_dir.clone(),
@@ -1844,6 +1889,10 @@ pub fn run() {
             import_backup_cmd,
             export_backup_cmd,
             delete_backup_cmd,
+            read_benchmark_json_cmd,
+            list_benchmarks_cmd,
+            save_benchmark_cmd,
+            delete_benchmark_cmd,
             export_diagnostics_cmd,
             open_folder,
             open_release_url,

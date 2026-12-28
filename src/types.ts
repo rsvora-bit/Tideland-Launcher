@@ -12,7 +12,7 @@ export type BenchmarkWindowSize =
   | '1600x900'
   | '1920x1080'
   | 'maximized';
-export type TabId = 'home' | 'versions' | 'storage' | 'backups' | 'settings';
+export type TabId = 'home' | 'versions' | 'storage' | 'benchmarks' | 'backups' | 'settings';
 
 export interface BrowserProfile {
   id: string;
@@ -180,6 +180,14 @@ export interface StorageUsageStats {
   totalDiskBytes?: number | null;
   versionCount: number;
   unpinnedDeletableCount: number;
+}
+
+export interface SavedBenchmarkRun {
+  id: string;
+  label: string;
+  versionTag: string | null;
+  savedAt: string;
+  data: unknown;
 }
 
 export interface IntegrityReport {
