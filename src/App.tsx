@@ -245,6 +245,25 @@ export function App() {
     };
   }, [loadSnapshot, handleCheckUpdates]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName ?? '';
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (e.ctrlKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        setLogsOpen((o) => !o);
+      } else if (e.key === 'F5' && !inInput) {
+        e.preventDefault();
+        void handleCheckUpdates(true);
+      } else if (e.ctrlKey && e.key === 'Enter' && !inInput) {
+        e.preventDefault();
+        void handlePlay();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   const showError = (err: unknown) => {
     const parsed = normalizeAppError(err);
     setBanner({
@@ -616,6 +635,46 @@ export function App() {
     }
   };
 
+  const handleCreateShortcut = async (ver: InstalledVersion) => {
+    try {
+      const p = await launcherApi.createDesktopShortcut(ver.id);
+      setBanner({ kind: 'success', text: `Zástupce vytvořen: ${p}` });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleExportConfig = async () => {
+    try {
+      const dest = await saveDialog({
+        title: 'Exportovat konfiguraci launcheru',
+        defaultPath: 'tideland-launcher-config.json',
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (!dest) return;
+      await launcherApi.exportConfig(dest);
+      setBanner({ kind: 'success', text: 'Konfigurace byla exportována.' });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleImportConfig = async () => {
+    try {
+      const src = await openDialog({
+        multiple: false,
+        title: 'Importovat konfiguraci launcheru',
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (!src || Array.isArray(src)) return;
+      await launcherApi.importConfig(src);
+      await loadSnapshot({ silent: true });
+      setBanner({ kind: 'success', text: 'Konfigurace byla importována.' });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
   const handleOpenFolder = async (
     target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
   ) => {
@@ -791,6 +850,7 @@ export function App() {
               onRequestUninstallVersion={(ver) =>
                 setPendingConfirm({ kind: 'uninstall', item: ver })
               }
+              onCreateShortcut={(ver) => void handleCreateShortcut(ver)}
               onRequestCleanupUnpinned={() =>
                 setPendingConfirm({
                   kind: 'cleanupUnpinned',
@@ -882,6 +942,8 @@ export function App() {
               onBuildDev={handleBuildDev}
               onCancelBuild={handleCancelBuild}
               onExportDiagnostics={handleExportDiagnostics}
+              onExportConfig={() => void handleExportConfig()}
+              onImportConfig={() => void handleImportConfig()}
               onOpenFolder={handleOpenFolder}
             />
           )}

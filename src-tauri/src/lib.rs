@@ -37,7 +37,11 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder},
+    tray::TrayIconBuilder,
+    AppHandle, Emitter, Manager, RunEvent, State,
+};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex as AsyncMutex;
 use versions::{
@@ -1652,6 +1656,91 @@ async fn export_diagnostics_cmd(
 }
 
 #[tauri::command]
+async fn create_desktop_shortcut_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version_id: String,
+) -> Result<String, AppError> {
+    let versions_dir = state.versions_dir();
+    let vid = version_id.clone();
+    let display_name = tokio::task::spawn_blocking(move || -> Result<String, AppError> {
+        let list = list_installed_versions(&versions_dir)?;
+        let found = list
+            .into_iter()
+            .find(|v| v.id == vid)
+            .ok_or_else(|| AppError::not_found("Vybraná verze neexistuje.", vid.clone()))?;
+        Ok(found.custom_label.unwrap_or(found.name))
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při hledání verze pro zástupce.", err))??;
+
+    let path = platform::create_desktop_shortcut(&version_id, &display_name)?;
+    state.append_log(
+        Some(&app),
+        "info",
+        &format!("Vytvořen zástupce na ploše: {path}"),
+    );
+    Ok(path)
+}
+
+#[tauri::command]
+async fn export_config_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dest_path: String,
+) -> Result<(), AppError> {
+    let mut cfg = read_config_clone(&state)?;
+    cfg.dev_repo_path = None;
+    cfg.custom_browser_path = None;
+    let json = serde_json::to_string_pretty(&cfg)
+        .map_err(|err| AppError::io("Nepodařilo se serializovat konfiguraci.", err))?;
+    let dest = PathBuf::from(dest_path.trim());
+    tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+        let mut f = fs::File::create(&dest)
+            .map_err(|err| AppError::io("Nepodařilo se uložit export konfigurace.", err))?;
+        f.write_all(json.as_bytes())
+            .map_err(|err| AppError::io("Nepodařilo se zapsat export konfigurace.", err))?;
+        f.sync_all()
+            .map_err(|err| AppError::io("Nepodařilo se synchronizovat export konfigurace.", err))?;
+        Ok(())
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při exportu konfigurace.", err))??;
+
+    state.append_log(Some(&app), "info", "Exportována konfigurace launcheru.");
+    Ok(())
+}
+
+#[tauri::command]
+async fn import_config_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<LauncherConfig, AppError> {
+    let src = PathBuf::from(source_path.trim());
+    let loaded = tokio::task::spawn_blocking(move || load_config_from_path(&src))
+        .await
+        .map_err(|err| AppError::io("Chyba při čtení importované konfigurace.", err))?;
+
+    let mut next_cfg = loaded.config;
+    let current = read_config_clone(&state)?;
+    if next_cfg
+        .dev_repo_path
+        .as_deref()
+        .is_some_and(|p| !Path::new(p).is_dir())
+    {
+        next_cfg.dev_repo_path = current.dev_repo_path;
+    }
+
+    save_config_atomic(&state.config_path, &next_cfg)?;
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = next_cfg.clone();
+    }
+    state.append_log(Some(&app), "info", "Importována konfigurace launcheru.");
+    Ok(next_cfg)
+}
+
+#[tauri::command]
 async fn read_benchmark_json_cmd(path: String) -> Result<serde_json::Value, AppError> {
     let p = PathBuf::from(path.trim());
     tokio::task::spawn_blocking(move || benchmarks::read_benchmark_json(&p))
@@ -1856,9 +1945,107 @@ pub fn run() {
     };
 
     let app = match tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            if let Some(launch_arg) = args.iter().find_map(|a| a.strip_prefix("--launch=")) {
+                let target = launch_arg.to_string();
+                let app_handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = app_handle.state::<AppState>();
+                    if let Ok(mut cfg) = read_config_clone(&st) {
+                        if !(cfg.friend_mode && target == "dev") {
+                            cfg.active_source = target;
+                            let _ = save_config_atomic(&st.config_path, &cfg);
+                            if let Ok(mut g) = st.config.lock() {
+                                *g = cfg.clone();
+                            }
+                            if let Ok((_, port)) = ensure_server_running_inner(&app_handle, &st, &cfg).await {
+                                let _ = launch_browser_app(
+                                    &st.app_data_dir,
+                                    port,
+                                    cfg.browser_choice,
+                                    cfg.custom_browser_path.as_deref(),
+                                    cfg.profile_mode,
+                                    None,
+                                    cfg.benchmark_unbounded_fps,
+                                    cfg.benchmark_disable_vsync,
+                                    cfg.benchmark_window_size,
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+        }))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(initial_state)
+        .setup(|app| {
+            let show_item = MenuItemBuilder::with_id("tray_show", "Otevřít Tideland Launcher").build(app)?;
+            let play_item = MenuItemBuilder::with_id("tray_play", "Spustit poslední verzi").build(app)?;
+            let stop_item = MenuItemBuilder::with_id("tray_stop", "Zastavit HTTP server").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("tray_quit", "Ukončit launcher").build(app)?;
+            let menu = MenuBuilder::new(app)
+                .items(&[&show_item, &play_item, &stop_item, &quit_item])
+                .build()?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("Tideland Launcher")
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "tray_show" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "tray_play" => {
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let st = app_handle.state::<AppState>();
+                            if let Ok(cfg) = read_config_clone(&st) {
+                                if let Ok((_, port)) = ensure_server_running_inner(&app_handle, &st, &cfg).await {
+                                    let _ = launch_browser_app(
+                                        &st.app_data_dir,
+                                        port,
+                                        cfg.browser_choice,
+                                        cfg.custom_browser_path.as_deref(),
+                                        cfg.profile_mode,
+                                        None,
+                                        cfg.benchmark_unbounded_fps,
+                                        cfg.benchmark_disable_vsync,
+                                        cfg.benchmark_window_size,
+                                    );
+                                }
+                            }
+                        });
+                    }
+                    "tray_stop" => {
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let st = app_handle.state::<AppState>();
+                            let mut srv = st.server.lock().await;
+                            if let Some(handle) = srv.take() {
+                                handle.stop().await;
+                            }
+                        });
+                    }
+                    "tray_quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _ = tray_builder.build(app);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_launcher_snapshot,
             update_config,
@@ -1894,6 +2081,9 @@ pub fn run() {
             save_benchmark_cmd,
             delete_benchmark_cmd,
             export_diagnostics_cmd,
+            create_desktop_shortcut_cmd,
+            export_config_cmd,
+            import_config_cmd,
             open_folder,
             open_release_url,
             get_hero_backdrop,
@@ -1911,19 +2101,38 @@ pub fn run() {
     };
 
     app.run(|app_handle, event| match event {
-        RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+        RunEvent::ExitRequested { api, .. } => {
+            let state = app_handle.state::<AppState>();
+            let minimize_to_tray = state
+                .config
+                .lock()
+                .map(|c| c.minimize_to_tray_on_close)
+                .unwrap_or(false);
+            if minimize_to_tray {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.hide();
+                    api.prevent_exit();
+                    return;
+                }
+            }
+            flush_active_play_session(&state, None);
+            let srv = state.server.clone();
+            tauri::async_runtime::block_on(async move {
+                if let Some(handle) = srv.lock().await.take() {
+                    handle.stop().await;
+                }
+            });
+        }
+        RunEvent::Exit => {
             let state = app_handle.state::<AppState>();
             flush_active_play_session(&state, None);
-            let is_final_exit = matches!(event, RunEvent::Exit);
             let srv = state.server.clone();
             let build = state.active_build.clone();
             tauri::async_runtime::block_on(async move {
                 if let Some(handle) = srv.lock().await.take() {
                     handle.stop().await;
                 }
-                if is_final_exit {
-                    let _ = cancel_dev_build(&build).await;
-                }
+                let _ = cancel_dev_build(&build).await;
             });
         }
         _ => {}

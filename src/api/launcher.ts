@@ -116,6 +116,12 @@ export const launcherApi = {
     invoke<void>('delete_benchmark_cmd', { id }),
   exportDiagnostics: (destPath: string) =>
     invoke<void>('export_diagnostics_cmd', { destPath }),
+  createDesktopShortcut: (versionId: string) =>
+    invoke<string>('create_desktop_shortcut_cmd', { versionId }),
+  exportConfig: (destPath: string) =>
+    invoke<void>('export_config_cmd', { destPath }),
+  importConfig: (sourcePath: string) =>
+    invoke<LauncherConfig>('import_config_cmd', { sourcePath }),
   openFolder: (
     target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
   ) => invoke<void>('open_folder', { target }),

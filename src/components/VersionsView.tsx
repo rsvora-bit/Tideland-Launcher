@@ -30,6 +30,7 @@ interface VersionsViewProps {
   onSaveConfig: (next: LauncherConfig) => Promise<void>;
   onReinstallVersion: (ver: InstalledVersion) => void;
   onRequestUninstallVersion: (ver: InstalledVersion) => void;
+  onCreateShortcut: (ver: InstalledVersion) => void;
   onRequestCleanupUnpinned: () => void;
   onCheckUpdates: (force: boolean) => void;
   onBuildBranch: (branch: string) => void;
@@ -57,6 +58,7 @@ export function VersionsView({
   onSaveConfig,
   onReinstallVersion,
   onRequestUninstallVersion,
+  onCreateShortcut,
   onRequestCleanupUnpinned,
   onCheckUpdates,
   onBuildBranch,
@@ -452,6 +454,13 @@ export function VersionsView({
                         onClick={() => onActivateVersion(ver.id)}
                       >
                         {isActive ? 'Vybráno' : 'Použít'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => onCreateShortcut(ver)}
+                      >
+                        Zástupce na plochu
                       </button>
                       <button
                         type="button"

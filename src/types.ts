@@ -43,6 +43,8 @@ export interface LauncherConfig {
   defaultProfileId?: string;
   versionPorts?: Record<string, number>;
   versionProfiles?: Record<string, string>;
+  minimizeToTrayOnClose?: boolean;
+  notifyOnBuildComplete?: boolean;
 }
 
 export interface ServerStatus {

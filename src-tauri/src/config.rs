@@ -96,6 +96,10 @@ pub struct LauncherConfig {
     pub version_ports: BTreeMap<String, u16>,
     #[serde(default)]
     pub version_profiles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub minimize_to_tray_on_close: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_build_complete: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +164,8 @@ impl Default for LauncherConfig {
             default_profile_id: "system".to_string(),
             version_ports: BTreeMap::new(),
             version_profiles: BTreeMap::new(),
+            minimize_to_tray_on_close: false,
+            notify_on_build_complete: true,
         }
     }
 }
@@ -565,6 +571,8 @@ mod tests {
             default_profile_id: "isolated".to_string(),
             version_ports: BTreeMap::new(),
             version_profiles: BTreeMap::new(),
+            minimize_to_tray_on_close: false,
+            notify_on_build_complete: true,
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");

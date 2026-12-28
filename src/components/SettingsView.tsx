@@ -24,6 +24,8 @@ interface SettingsViewProps {
   onBuildDev: () => void;
   onCancelBuild: () => void;
   onExportDiagnostics: () => void;
+  onExportConfig: () => void;
+  onImportConfig: () => void;
   onOpenFolder: (
     target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
   ) => void;
@@ -53,6 +55,8 @@ export function SettingsView({
   onBuildDev,
   onCancelBuild,
   onExportDiagnostics,
+  onExportConfig,
+  onImportConfig,
   onOpenFolder,
 }: SettingsViewProps) {
   const [portInput, setPortInput] = useState(String(config.port));
@@ -95,6 +99,12 @@ export function SettingsView({
           </p>
         </div>
         <div className="inline-group" style={{ flexWrap: 'wrap' }}>
+          <button type="button" className="btn" onClick={onExportConfig}>
+            Exportovat nastavení
+          </button>
+          <button type="button" className="btn" onClick={onImportConfig}>
+            Importovat nastavení
+          </button>
           <button type="button" className="btn btn-sea" onClick={onExportDiagnostics}>
             Export diagnostiky
           </button>
@@ -231,6 +241,45 @@ export function SettingsView({
               onChange={(e) => commitConfig({ replaceSameCommitSlot: e.target.checked })}
             />
           </div>
+
+          <div className="toggle-row" style={{ marginTop: '12px' }}>
+            <div>
+              <div className="field-label">Minimalizovat do oznamovací oblasti (System Tray) při zavření</div>
+              <div className="field-hint">
+                Při zavření okna zůstane launcher běžet v trayi; ukončit ho lze z kontextového menu.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Minimalizovat do oznamovací oblasti při zavření"
+              className="toggle-checkbox"
+              checked={config.minimizeToTrayOnClose ?? false}
+              onChange={(e) => commitConfig({ minimizeToTrayOnClose: e.target.checked })}
+            />
+          </div>
+
+          <div className="toggle-row" style={{ marginTop: '12px' }}>
+            <div>
+              <div className="field-label">Systémová notifikace po dokončení buildu</div>
+              <div className="field-hint">
+                Zobrazí upozornění Windows, pokud okno launcheru zrovna není aktivní.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Systémová notifikace po dokončení buildu"
+              className="toggle-checkbox"
+              checked={config.notifyOnBuildComplete ?? true}
+              onChange={(e) => commitConfig({ notifyOnBuildComplete: e.target.checked })}
+            />
+          </div>
+
+          {!config.friendMode && (
+            <p className="field-hint" style={{ marginTop: '12px', marginBottom: 0 }}>
+              Klávesové zkratky: <code>Ctrl+L</code> Logy · <code>F5</code> Zkontrolovat aktualizace ·{' '}
+              <code>Ctrl+Enter</code> HRÁT
+            </p>
+          )}
         </section>
 
         <section className="glass-card">

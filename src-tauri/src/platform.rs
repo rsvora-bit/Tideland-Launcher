@@ -80,6 +80,66 @@ pub fn disk_space_info(path: &Path) -> (Option<u64>, Option<u64>) {
     }
 }
 
+pub fn create_desktop_shortcut(version_id: &str, display_name: &str) -> Result<String, AppError> {
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe().map_err(|err| {
+            AppError::io("Nepodařilo se zjistit cestu ke spustitelnému souboru launcheru.", err)
+        })?;
+        let user_profile = std::env::var_os("USERPROFILE").ok_or_else(|| {
+            AppError::not_found("Proměnná USERPROFILE není nastavena.", "USERPROFILE missing")
+        })?;
+        let desktop = PathBuf::from(user_profile).join("Desktop");
+        let safe_file: String = display_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let lnk_name = format!("Tideland - {}.lnk", safe_file.trim());
+        let lnk_path = desktop.join(&lnk_name);
+
+        let ps_script = "$w = New-Object -ComObject WScript.Shell; $s = $w.CreateShortcut($env:TL_SHORTCUT_PATH); $s.TargetPath = $env:TL_SHORTCUT_EXE; $s.Arguments = $env:TL_SHORTCUT_ARGS; $s.Description = $env:TL_SHORTCUT_DESC; $s.Save()";
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+            .env("TL_SHORTCUT_PATH", &lnk_path)
+            .env("TL_SHORTCUT_EXE", &exe)
+            .env("TL_SHORTCUT_ARGS", format!("--launch=version:{version_id}"))
+            .env("TL_SHORTCUT_DESC", format!("Spustit Tideland ({display_name})"));
+        configure_hidden_std_command(&mut cmd);
+
+        let out = cmd.output().map_err(|err| {
+            AppError::io("Nepodařilo se spustit PowerShell pro vytvoření zástupce.", err)
+        })?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(AppError::io(
+                "Vytvoření zástupce na ploše selhalo.",
+                std::io::Error::other(stderr),
+            ));
+        }
+        Ok(lnk_path.to_string_lossy().to_string())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (version_id, display_name);
+        Err(AppError::new(
+            "MACOS_STAGE_2",
+            "Podpora macOS je plánovaná v Etapě 2.",
+            "Desktop shortcut is planned for Stage 2.",
+        ))
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (version_id, display_name);
+        Err(AppError::new(
+            "UNSUPPORTED_OS",
+            "Vytváření zástupců není na této platformě podporováno.",
+            std::env::consts::OS,
+        ))
+    }
+}
+
 pub fn configure_hidden_tokio_command(cmd: &mut tokio::process::Command) {
     #[cfg(target_os = "windows")]
     {
