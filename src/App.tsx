@@ -1,0 +1,635 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { launcherApi, normalizeAppError } from './api/launcher';
+import { ActionDock } from './components/ActionDock';
+import { BackupsView } from './components/BackupsView';
+import { ConfirmModal } from './components/ConfirmModal';
+import { HomeView } from './components/HomeView';
+import { LogDrawer } from './components/LogDrawer';
+import { SettingsView } from './components/SettingsView';
+import { Sidebar } from './components/Sidebar';
+import { VersionsView } from './components/VersionsView';
+import type {
+  DownloadProgressEvent,
+  GithubReleaseInfo,
+  InstalledVersion,
+  LauncherConfig,
+  LauncherSnapshot,
+  LogEntry,
+  ProfileMode,
+  SaveBackupEntry,
+  TabId,
+} from './types';
+
+const DEFAULT_CONFIG: LauncherConfig = {
+  port: 4173,
+  activeSource: 'dev',
+  devRepoPath: null,
+  browserChoice: 'auto',
+  customBrowserPath: null,
+  profileMode: 'system',
+  benchmarkUnboundedFps: false,
+  autoStopServerOnExit: true,
+};
+
+type PendingConfirm =
+  | { kind: 'version'; item: InstalledVersion }
+  | { kind: 'backup'; item: SaveBackupEntry };
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<TabId>('home');
+  const [snapshot, setSnapshot] = useState<LauncherSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [banner, setBanner] = useState<{ kind: 'error' | 'success' | 'warn'; text: string } | null>(
+    null
+  );
+  const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
+
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [buildRunning, setBuildRunning] = useState(false);
+  const [launching, setLaunching] = useState(false);
+  const [importingZip, setImportingZip] = useState(false);
+
+  const [releases, setReleases] = useState<GithubReleaseInfo[]>([]);
+  const [releasesLoading, setReleasesLoading] = useState(false);
+  const [releasesError, setReleasesError] = useState<string | null>(null);
+  const [releasesLoadedOnce, setReleasesLoadedOnce] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressEvent | null>(null);
+
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const refreshBackdrop = useCallback(async () => {
+    try {
+      const url = await launcherApi.getHeroBackdrop();
+      setBackdropUrl(url);
+    } catch {
+      setBackdropUrl(null);
+    }
+  }, []);
+
+  const loadSnapshot = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [snap, initialLogs] = await Promise.all([
+        launcherApi.getSnapshot(),
+        launcherApi.getLogs(),
+      ]);
+      setSnapshot(snap);
+      setBuildRunning(snap.buildRunning);
+      setLogs(initialLogs);
+      if (snap.configWarning) {
+        setBanner({ kind: 'warn', text: snap.configWarning });
+      }
+      await refreshBackdrop();
+    } catch (err) {
+      const parsed = normalizeAppError(err);
+      setLoadError(parsed.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [refreshBackdrop]);
+
+  const refreshReleases = useCallback(async () => {
+    setReleasesLoading(true);
+    setReleasesError(null);
+    try {
+      const list = await launcherApi.fetchGithubReleases();
+      setReleases(list);
+      setReleasesLoadedOnce(true);
+    } catch (err) {
+      const parsed = normalizeAppError(err);
+      setReleasesError(parsed.message);
+    } finally {
+      setReleasesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSnapshot();
+  }, [loadSnapshot]);
+
+  useEffect(() => {
+    if (activeTab === 'versions' && !releasesLoadedOnce && !releasesLoading) {
+      void refreshReleases();
+    }
+  }, [activeTab, releasesLoadedOnce, releasesLoading, refreshReleases]);
+
+  useEffect(() => {
+    const unlisteners: Array<() => void> = [];
+    let cancelled = false;
+
+    const setup = async () => {
+      const uLog = await launcherApi.onLog((entry) => {
+        setLogs((prev) => [...prev.slice(-499), entry]);
+      });
+      if (cancelled) {
+        uLog();
+        return;
+      }
+      unlisteners.push(uLog);
+
+      const uBuild = await launcherApi.onBuildStatus((ev) => {
+        setBuildRunning(ev.running);
+        if (!ev.running) {
+          setBanner({
+            kind: ev.success ? 'success' : ev.cancelled ? 'warn' : 'error',
+            text: ev.message,
+          });
+          void loadSnapshot();
+        }
+      });
+      unlisteners.push(uBuild);
+
+      const uDl = await launcherApi.onDownloadProgress((ev) => {
+        setDownloadProgress(ev.phase === 'done' ? null : ev);
+      });
+      unlisteners.push(uDl);
+    };
+
+    void setup();
+    return () => {
+      cancelled = true;
+      for (const u of unlisteners) u();
+    };
+  }, [loadSnapshot]);
+
+  const showError = (err: unknown) => {
+    const parsed = normalizeAppError(err);
+    setBanner({
+      kind: 'error',
+      text: parsed.message,
+    });
+  };
+
+  const handleSaveConfig = async (next: LauncherConfig) => {
+    try {
+      const saved = await launcherApi.updateConfig(next);
+      setSnapshot((prev) => (prev ? { ...prev, config: saved } : prev));
+      await loadSnapshot();
+      setBanner({ kind: 'success', text: 'Nastavení bylo uloženo.' });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleSelectSource = async (source: string) => {
+    if (!snapshot) return;
+    await handleSaveConfig({ ...snapshot.config, activeSource: source });
+  };
+
+  const handleSwitchProfileMode = async (mode: ProfileMode) => {
+    if (!snapshot) return;
+    await handleSaveConfig({ ...snapshot.config, profileMode: mode });
+  };
+
+  const handlePickDevRepo = async () => {
+    try {
+      const selected = await openDialog({
+        directory: true,
+        multiple: false,
+        title: 'Vyberte složku lokálního repozitáře Tideland',
+      });
+      if (!selected || Array.isArray(selected)) return;
+      await launcherApi.selectDevRepo(selected);
+      await loadSnapshot();
+      setBanner({ kind: 'success', text: 'Dev repozitář Tideland byl připojen.' });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handlePickCustomBrowser = async () => {
+    if (!snapshot) return;
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        title: 'Vyberte spustitelný soubor prohlížeče (.exe)',
+        filters: [{ name: 'Spustitelný soubor', extensions: ['exe'] }],
+      });
+      if (!selected || Array.isArray(selected)) return;
+      await handleSaveConfig({
+        ...snapshot.config,
+        browserChoice: 'custom',
+        customBrowserPath: selected,
+      });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleBuildDev = async () => {
+    try {
+      setBanner(null);
+      setLogsOpen(true);
+      await launcherApi.triggerDevBuild();
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleCancelBuild = async () => {
+    try {
+      await launcherApi.cancelBuild();
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleStartServerOnly = async () => {
+    try {
+      const status = await launcherApi.startServerOnly();
+      setSnapshot((prev) => (prev ? { ...prev, server: status } : prev));
+      setBanner({
+        kind: 'success',
+        text: `HTTP server běží na ${status.url ?? '127.0.0.1'}.`,
+      });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleStopServer = async () => {
+    try {
+      const status = await launcherApi.stopServer();
+      setSnapshot((prev) => (prev ? { ...prev, server: status } : prev));
+      setBanner({ kind: 'success', text: 'HTTP server byl zastaven a port uvolněn.' });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handlePlay = async () => {
+    setLaunching(true);
+    setBanner(null);
+    try {
+      const launched = await launcherApi.launchGame();
+      await loadSnapshot();
+      setBanner({
+        kind: 'success',
+        text: `Hra spuštěna v ${launched.browserName} (${launched.url}).`,
+      });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const handleImportZip = async () => {
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        title: 'Vyberte .zip archiv buildu Tideland',
+        filters: [{ name: 'ZIP archiv', extensions: ['zip'] }],
+      });
+      if (!selected || Array.isArray(selected)) return;
+      setImportingZip(true);
+      const installed = await launcherApi.importZipVersion(selected, null);
+      await loadSnapshot();
+      setBanner({
+        kind: 'success',
+        text: `Verze „${installed.name}“ byla bezpečně naimportována.`,
+      });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setImportingZip(false);
+    }
+  };
+
+  const handleDownloadRelease = async (rel: GithubReleaseInfo) => {
+    if (!rel.zipAsset) return;
+    try {
+      setBanner(null);
+      const installed = await launcherApi.downloadGithubRelease({
+        tagName: rel.tagName,
+        releaseName: rel.name,
+        assetName: rel.zipAsset.name,
+        downloadUrl: rel.zipAsset.downloadUrl,
+      });
+      await loadSnapshot();
+      await refreshReleases();
+      setBanner({
+        kind: 'success',
+        text: `Release ${rel.tagName} byl stažen a nainstalován (${installed.id}).`,
+      });
+    } catch (err) {
+      setDownloadProgress(null);
+      showError(err);
+    }
+  };
+
+  const handleImportBackup = async () => {
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        title: 'Vyberte .json zálohu savu Tideland',
+        filters: [{ name: 'JSON save', extensions: ['json'] }],
+      });
+      if (!selected || Array.isArray(selected)) return;
+      const entry = await launcherApi.importBackup(selected);
+      await loadSnapshot();
+      setBanner({
+        kind: 'success',
+        text: `Záloha ${entry.fileName} byla uložena.`,
+      });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleExportBackup = async (entry: SaveBackupEntry) => {
+    try {
+      const dest = await saveDialog({
+        title: 'Exportovat kopii zálohy savu',
+        defaultPath: entry.fileName,
+        filters: [{ name: 'JSON save', extensions: ['json'] }],
+      });
+      if (!dest) return;
+      await launcherApi.exportBackup(entry.id, dest);
+      setBanner({ kind: 'success', text: `Kopie zálohy uložena do ${dest}.` });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingConfirm) return;
+    setConfirmBusy(true);
+    try {
+      if (pendingConfirm.kind === 'version') {
+        await launcherApi.deleteVersion(pendingConfirm.item.id);
+        await loadSnapshot();
+        if (releasesLoadedOnce) await refreshReleases();
+        setBanner({
+          kind: 'success',
+          text: `Verze ${pendingConfirm.item.name} byla smazána.`,
+        });
+      } else {
+        await launcherApi.deleteBackup(pendingConfirm.item.id);
+        await loadSnapshot();
+        setBanner({
+          kind: 'success',
+          text: `Záloha ${pendingConfirm.item.fileName} byla smazána.`,
+        });
+      }
+      setPendingConfirm(null);
+    } catch (err) {
+      setPendingConfirm(null);
+      showError(err);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const handleOpenFolder = async (
+    target: 'data' | 'backups' | 'versions' | 'isolatedProfile' | 'devRepo'
+  ) => {
+    try {
+      await launcherApi.openFolder(target);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleOpenReleaseUrl = async (url: string) => {
+    try {
+      await launcherApi.openReleaseUrl(url);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleClearLogs = async () => {
+    try {
+      await launcherApi.clearLogs();
+      setLogs([]);
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const config = snapshot?.config ?? DEFAULT_CONFIG;
+  const server = snapshot?.server ?? {
+    running: false,
+    port: null,
+    url: null,
+    sourceId: null,
+    sourceLabel: null,
+    rootDir: null,
+    startedAt: null,
+  };
+  const devStatus = snapshot?.devStatus ?? {
+    configured: false,
+    valid: false,
+    repoPath: null,
+    packageName: null,
+    packageVersion: null,
+    gitBranch: null,
+    gitCommit: null,
+    hasUncommittedChanges: false,
+    changedFilesCount: 0,
+    distReady: false,
+    distModifiedAt: null,
+    validationError: null,
+  };
+
+  const errorLogCount = useMemo(
+    () => logs.filter((entry) => entry.level === 'error').length,
+    [logs]
+  );
+
+  return (
+    <div className="launcher-shell">
+      <div className="backdrop-layer" aria-hidden="true">
+        <svg className="backdrop-svg" viewBox="0 0 1400 840" preserveAspectRatio="xMidYMid slice">
+          <defs>
+            <radialGradient id="tide-glow" cx="72%" cy="32%" r="58%">
+              <stop offset="0%" stopColor="#d98f62" stopOpacity="0.16" />
+              <stop offset="45%" stopColor="#83b9b2" stopOpacity="0.12" />
+              <stop offset="100%" stopColor="#0a1311" stopOpacity="0" />
+            </radialGradient>
+            <linearGradient id="tide-sea" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stopColor="#17332e" stopOpacity="0.45" />
+              <stop offset="100%" stopColor="#0a1311" stopOpacity="0.92" />
+            </linearGradient>
+          </defs>
+          <rect width="1400" height="840" fill="#0a1311" />
+          <rect width="1400" height="840" fill="url(#tide-glow)" />
+          <path
+            d="M0 540 L240 490 L460 515 L740 430 L960 470 L1180 390 L1400 455 L1400 840 L0 840 Z"
+            fill="rgba(19, 38, 34, 0.55)"
+          />
+          <path
+            d="M0 605 Q 320 578 690 605 T 1400 595 L1400 840 L0 840 Z"
+            fill="url(#tide-sea)"
+          />
+          <line x1="0" y1="600" x2="1400" y2="600" stroke="rgba(131, 185, 178, 0.14)" strokeWidth="1" />
+        </svg>
+        {backdropUrl && <img className="backdrop-photo" src={backdropUrl} alt="" />}
+        <div className="backdrop-grid" />
+        <div className="backdrop-scrim" />
+      </div>
+
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        server={server}
+        configuredPort={config.port}
+      />
+
+      <main className="workspace-column">
+        {banner && (
+          <div style={{ padding: '14px 26px 0', flexShrink: 0 }}>
+            <div className={`banner banner-${banner.kind}`} role="status">
+              <span>{banner.text}</span>
+              <button type="button" className="btn" onClick={() => setBanner(null)}>
+                Zavřít
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="viewport-scroll">
+
+          {activeTab === 'home' && (
+            <HomeView
+              loading={loading}
+              error={loadError}
+              config={config}
+              server={server}
+              devStatus={devStatus}
+              versions={snapshot?.versions ?? []}
+              changelog={snapshot?.changelog ?? null}
+              buildRunning={buildRunning}
+              onSelectSource={handleSelectSource}
+              onPickDevRepo={handlePickDevRepo}
+              onBuildDev={handleBuildDev}
+              onCancelBuild={handleCancelBuild}
+              onStartServerOnly={handleStartServerOnly}
+              onStopServer={handleStopServer}
+              onGoToVersions={() => setActiveTab('versions')}
+              onRetry={loadSnapshot}
+            />
+          )}
+
+          {activeTab === 'versions' && (
+            <VersionsView
+              loading={loading}
+              versions={snapshot?.versions ?? []}
+              activeSource={config.activeSource}
+              server={server}
+              releases={releases}
+              releasesLoading={releasesLoading}
+              releasesError={releasesError}
+              downloadProgress={downloadProgress}
+              importingZip={importingZip}
+              onImportZip={handleImportZip}
+              onActivateVersion={(id) => handleSelectSource(`version:${id}`)}
+              onRequestDeleteVersion={(ver) =>
+                setPendingConfirm({ kind: 'version', item: ver })
+              }
+              onRefreshReleases={refreshReleases}
+              onDownloadRelease={handleDownloadRelease}
+              onOpenReleaseUrl={handleOpenReleaseUrl}
+              onOpenVersionsFolder={() => handleOpenFolder('versions')}
+            />
+          )}
+
+          {activeTab === 'backups' && (
+            <BackupsView
+              loading={loading}
+              error={loadError}
+              backups={snapshot?.backups ?? []}
+              onImportBackup={handleImportBackup}
+              onExportBackup={handleExportBackup}
+              onRequestDeleteBackup={(entry) =>
+                setPendingConfirm({ kind: 'backup', item: entry })
+              }
+              onOpenBackupsFolder={() => handleOpenFolder('backups')}
+              onRetry={loadSnapshot}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              config={config}
+              browsers={
+                snapshot?.browsers ?? {
+                  chromePath: null,
+                  edgePath: null,
+                  platform: 'windows',
+                  stageNote: null,
+                }
+              }
+              devStatus={devStatus}
+              buildRunning={buildRunning}
+              dataDir={snapshot?.dataDir ?? ''}
+              isolatedProfileDir={snapshot?.isolatedProfileDir ?? ''}
+              onSaveConfig={handleSaveConfig}
+              onPickDevRepo={handlePickDevRepo}
+              onPickCustomBrowser={handlePickCustomBrowser}
+              onRefreshDevStatus={loadSnapshot}
+              onBuildDev={handleBuildDev}
+              onCancelBuild={handleCancelBuild}
+              onOpenFolder={handleOpenFolder}
+            />
+          )}
+        </div>
+
+        <LogDrawer
+          open={logsOpen}
+          logs={logs}
+          onClear={handleClearLogs}
+          onClose={() => setLogsOpen(false)}
+        />
+
+        <ActionDock
+          config={config}
+          server={server}
+          devStatus={devStatus}
+          buildRunning={buildRunning}
+          downloadProgress={downloadProgress}
+          launching={launching}
+          logsOpen={logsOpen}
+          errorLogCount={errorLogCount}
+          totalLogCount={logs.length}
+          onToggleLogs={() => setLogsOpen((o) => !o)}
+          onSwitchProfileMode={handleSwitchProfileMode}
+          onPlay={handlePlay}
+          onBuildDev={handleBuildDev}
+          onCancelBuild={handleCancelBuild}
+          onStopServer={handleStopServer}
+        />
+      </main>
+
+      <ConfirmModal
+        open={pendingConfirm !== null}
+        title={
+          pendingConfirm?.kind === 'version'
+            ? 'Smazat nainstalovanou verzi?'
+            : 'Smazat zálohu savu?'
+        }
+        description={
+          pendingConfirm?.kind === 'version'
+            ? `Opravdu chcete odstranit build „${pendingConfirm.item.name}“ (${pendingConfirm.item.id}) z knihovny verzí? Tato akce je nevratná.`
+            : pendingConfirm
+              ? `Opravdu chcete smazat zálohu „${pendingConfirm.item.fileName}“?`
+              : ''
+        }
+        confirmLabel="Smazat"
+        danger
+        busy={confirmBusy}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setPendingConfirm(null)}
+      />
+    </div>
+  );
+}
+
+export default App;

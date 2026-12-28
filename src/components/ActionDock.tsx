@@ -1,0 +1,146 @@
+import type {
+  DevRepoStatus,
+  DownloadProgressEvent,
+  LauncherConfig,
+  ProfileMode,
+  ServerStatus,
+} from '../types';
+
+interface ActionDockProps {
+  config: LauncherConfig;
+  server: ServerStatus;
+  devStatus: DevRepoStatus;
+  buildRunning: boolean;
+  downloadProgress: DownloadProgressEvent | null;
+  launching: boolean;
+  logsOpen: boolean;
+  errorLogCount: number;
+  totalLogCount: number;
+  onToggleLogs: () => void;
+  onSwitchProfileMode: (mode: ProfileMode) => void;
+  onPlay: () => void;
+  onBuildDev: () => void;
+  onCancelBuild: () => void;
+  onStopServer: () => void;
+}
+
+export function ActionDock({
+  config,
+  server,
+  devStatus,
+  buildRunning,
+  downloadProgress,
+  launching,
+  logsOpen,
+  errorLogCount,
+  totalLogCount,
+  onToggleLogs,
+  onSwitchProfileMode,
+  onPlay,
+  onBuildDev,
+  onCancelBuild,
+  onStopServer,
+}: ActionDockProps) {
+  const needsDevBuild =
+    config.activeSource === 'dev' && devStatus.valid && !devStatus.distReady;
+
+  const nextProfile: ProfileMode =
+    config.profileMode === 'system' ? 'isolated' : 'system';
+
+  return (
+    <footer className="action-dock">
+      <div className="dock-left">
+        <button
+          type="button"
+          className="btn"
+          title="Přepnout režim profilu prohlížeče"
+          onClick={() => onSwitchProfileMode(nextProfile)}
+        >
+          <span>Profil:</span>
+          <strong style={{ color: 'var(--sea)' }}>
+            {config.profileMode === 'system' ? 'Systémový Chrome' : 'Oddělený profil'}
+          </strong>
+        </button>
+
+        <span className="badge badge-sea" title="Lokální port pro localStorage savy">
+          127.0.0.1:{config.port}
+        </span>
+
+        {config.benchmarkUnboundedFps && (
+          <span className="badge badge-warn" title="Benchmark režim: --disable-frame-rate-limit">
+            FPS bez limitu
+          </span>
+        )}
+
+        {buildRunning && (
+          <div className="inline-group">
+            <div className="progress-track" aria-label="Průběh sestavení">
+              <div className="progress-fill progress-indeterminate" />
+            </div>
+            <span className="field-hint">Sestavuji dev build…</span>
+          </div>
+        )}
+
+        {!buildRunning && downloadProgress && downloadProgress.phase !== 'done' && (
+          <div className="inline-group">
+            <div className="progress-track" aria-label="Průběh stahování">
+              <div
+                className={`progress-fill ${
+                  downloadProgress.percent === null ? 'progress-indeterminate' : ''
+                }`}
+                style={
+                  downloadProgress.percent !== null
+                    ? { width: `${downloadProgress.percent}%` }
+                    : undefined
+                }
+              />
+            </div>
+            <span className="field-hint">
+              {downloadProgress.phase === 'extracting'
+                ? `Rozbaluji ${downloadProgress.tagName}…`
+                : `Stahuji ${downloadProgress.tagName}${
+                    downloadProgress.percent !== null ? ` (${downloadProgress.percent} %)` : ''
+                  }`}
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="dock-right">
+        <button
+          type="button"
+          className={`btn ${logsOpen ? 'btn-sea' : ''}`}
+          onClick={onToggleLogs}
+        >
+          <span>Logy ({totalLogCount})</span>
+          {errorLogCount > 0 && <span className="badge badge-error">{errorLogCount}</span>}
+        </button>
+
+        {server.running && (
+          <button type="button" className="btn btn-danger" onClick={onStopServer}>
+            Zastavit server
+          </button>
+        )}
+
+        {buildRunning ? (
+          <button type="button" className="btn-play is-stop" onClick={onCancelBuild}>
+            Zrušit build
+          </button>
+        ) : needsDevBuild ? (
+          <button type="button" className="btn-play" onClick={onBuildDev}>
+            SESTAVIT
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn-play"
+            disabled={launching}
+            onClick={onPlay}
+          >
+            {launching ? 'SPOUŠTÍM…' : 'HRÁT'}
+          </button>
+        )}
+      </div>
+    </footer>
+  );
+}

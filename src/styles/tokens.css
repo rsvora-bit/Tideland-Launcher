@@ -1,0 +1,44 @@
+:root {
+  --bg-deep: #0a1311;
+  --bg-elevated: rgba(16, 29, 26, 0.84);
+  --bg-elevated-strong: rgba(12, 22, 20, 0.94);
+  --bg-card-inner: rgba(8, 17, 15, 0.62);
+  --border-glass: rgba(235, 234, 221, 0.12);
+  --border-strong: rgba(235, 234, 221, 0.24);
+
+  --text-main: #ebeadd;
+  --text-soft: #c5cec6;
+  --text-muted: #9ba7a2;
+
+  --sea: #83b9b2;
+  --sea-soft: rgba(131, 185, 178, 0.14);
+  --sea-border: rgba(131, 185, 178, 0.42);
+
+  --copper: #d98f62;
+  --copper-hover: #e59e72;
+  --copper-active: #c2784b;
+  --copper-ink: #0a1311;
+
+  --error: #d96b5a;
+  --error-soft: rgba(217, 107, 90, 0.14);
+  --success: #6fa88f;
+  --success-soft: rgba(111, 168, 143, 0.16);
+  --warn: #d5b577;
+  --warn-soft: rgba(213, 181, 119, 0.15);
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  --shadow-panel: 0 20px 50px rgba(0, 0, 0, 0.42);
+  --shadow-cta: 0 8px 26px rgba(217, 143, 98, 0.24);
+
+  --font-display: 'Barlow Condensed', 'Bahnschrift', 'Segoe UI', sans-serif;
+  --font-body: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+
+  --sidebar-width: 232px;
+  --dock-height: 76px;
+
+  color-scheme: dark;
+}
