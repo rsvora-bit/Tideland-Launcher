@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { formatBytes, launcherApi } from '../api/launcher';
 import type {
   DownloadProgressEvent,
@@ -26,7 +26,10 @@ interface VersionsViewProps {
   onImportZip: () => void;
   onActivateVersion: (id: string) => void;
   onTogglePinVersion: (id: string, pinned: boolean) => void;
-  onRequestDeleteVersion: (ver: InstalledVersion) => void;
+  onUpdateVersionMeta: (id: string, customLabel: string | null, note: string | null) => Promise<void>;
+  onSaveConfig: (next: LauncherConfig) => Promise<void>;
+  onReinstallVersion: (ver: InstalledVersion) => void;
+  onRequestUninstallVersion: (ver: InstalledVersion) => void;
   onRequestCleanupUnpinned: () => void;
   onCheckUpdates: (force: boolean) => void;
   onBuildBranch: (branch: string) => void;
@@ -50,7 +53,10 @@ export function VersionsView({
   onImportZip,
   onActivateVersion,
   onTogglePinVersion,
-  onRequestDeleteVersion,
+  onUpdateVersionMeta,
+  onSaveConfig,
+  onReinstallVersion,
+  onRequestUninstallVersion,
   onRequestCleanupUnpinned,
   onCheckUpdates,
   onBuildBranch,
@@ -61,6 +67,43 @@ export function VersionsView({
 }: VersionsViewProps) {
   const [openNotesTag, setOpenNotesTag] = useState<string | null>(null);
   const [parsedNotes, setParsedNotes] = useState<Record<string, StructuredChangelog>>({});
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'branch' | 'github' | 'zip' | 'pinned'>('all');
+  const [sortBy, setSortBy] = useState<'lastPlayed' | 'installedAt' | 'size' | 'name'>('installedAt');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editLabel, setEditLabel] = useState('');
+  const [editNote, setEditNote] = useState('');
+  const [portDrafts, setPortDrafts] = useState<Record<string, string>>({});
+
+  const filteredVersions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = versions.filter((v) => {
+      if (sourceFilter === 'pinned' && !v.pinned) return false;
+      if (sourceFilter !== 'all' && sourceFilter !== 'pinned' && v.source !== sourceFilter) return false;
+      if (!q) return true;
+      return (
+        v.name.toLowerCase().includes(q) ||
+        (v.customLabel ?? '').toLowerCase().includes(q) ||
+        (v.note ?? '').toLowerCase().includes(q) ||
+        v.id.toLowerCase().includes(q) ||
+        (v.branch ?? '').toLowerCase().includes(q)
+      );
+    });
+    list.sort((a, b) => {
+      switch (sortBy) {
+        case 'lastPlayed':
+          return (b.lastPlayedAt ?? '').localeCompare(a.lastPlayedAt ?? '');
+        case 'size':
+          return b.sizeBytes - a.sizeBytes;
+        case 'name':
+          return (a.customLabel || a.name).localeCompare(b.customLabel || b.name);
+        case 'installedAt':
+        default:
+          return b.installedAt.localeCompare(a.installedAt);
+      }
+    });
+    return list;
+  }, [versions, searchQuery, sourceFilter, sortBy]);
 
   const toggleNotes = async (rel: GithubReleaseInfo) => {
     if (openNotesTag === rel.tagName) {
@@ -279,69 +322,242 @@ export function VersionsView({
           </div>
         ) : (
           <div className="item-list">
-            {versions.map((ver) => {
+            <div className="inline-group" style={{ flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>
+              <input
+                type="search"
+                className="input"
+                style={{ flex: '1 1 200px' }}
+                placeholder="Hledat podle názvu, poznámky, větve nebo ID…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              <select
+                className="select"
+                aria-label="Filtrovat podle zdroje"
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)}
+              >
+                <option value="all">Vše ({versions.length})</option>
+                <option value="branch">Větve</option>
+                <option value="github">GitHub Releases</option>
+                <option value="zip">Lokální ZIP</option>
+                <option value="pinned">Připnuté</option>
+              </select>
+              <select
+                className="select"
+                aria-label="Řadit verze"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              >
+                <option value="installedAt">Datum instalace</option>
+                <option value="lastPlayed">Poslední spuštění</option>
+                <option value="size">Velikost</option>
+                <option value="name">Název</option>
+              </select>
+            </div>
+            {filteredVersions.map((ver) => {
               const isActive = config.activeSource === `version:${ver.id}`;
               const isServedNow =
                 server.running && server.sourceId === `version:${ver.id}`;
+              const customPort = config.versionPorts?.[ver.id];
+              const effectiveSlotPort =
+                customPort ??
+                (config.perChannelPort && ver.branch?.startsWith('dev/')
+                  ? Math.min(65535, config.port + 1)
+                  : config.port);
+              const assignedProfileId =
+                config.versionProfiles?.[ver.id] ??
+                config.defaultProfileId ??
+                config.profileMode;
+              const isEditing = editingId === ver.id;
+              const branchUpdate = ver.branch
+                ? branchUpdates.find((b) => b.branch === ver.branch && b.updateAvailable)
+                : undefined;
+
               return (
-                <div key={ver.id} className={`list-row ${isActive ? 'is-active' : ''}`}>
-                  <div className="list-row-main">
-                    <div className="list-row-title">
-                      <span>{ver.name}</span>
-                      <span className="badge">{ver.version}</span>
-                      <span className="badge">
-                        {ver.source === 'branch'
-                          ? `Větev: ${ver.branch ?? ''}`
-                          : ver.source === 'github'
-                            ? 'GitHub'
-                            : 'ZIP'}
-                      </span>
-                      {ver.commitSha && (
-                        <code className="inline-code-chip">{ver.commitSha.slice(0, 7)}</code>
-                      )}
-                      {ver.pinned && <span className="badge badge-warn">Připnuto</span>}
-                      {isActive && <span className="badge badge-sea">Aktivní</span>}
-                      {isServedNow && <span className="badge badge-success">Běží na serveru</span>}
+                <div
+                  key={ver.id}
+                  className={`list-row ${isActive ? 'is-active' : ''}`}
+                  style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', alignItems: 'center' }}>
+                    <div className="list-row-main">
+                      <div className="list-row-title">
+                        <span>{ver.customLabel || ver.name}</span>
+                        <span className="badge">{ver.version}</span>
+                        <span className="badge">
+                          {ver.source === 'branch'
+                            ? `Větev: ${ver.branch ?? ''}`
+                            : ver.source === 'github'
+                              ? 'GitHub'
+                              : 'ZIP'}
+                        </span>
+                        {ver.commitSha && (
+                          <code className="inline-code-chip">{ver.commitSha.slice(0, 7)}</code>
+                        )}
+                        <span className="badge" title="Efektivní port slotu">:{effectiveSlotPort}</span>
+                        {ver.pinned && <span className="badge badge-warn">Připnuto</span>}
+                        {isActive && <span className="badge badge-sea">Aktivní</span>}
+                        {isServedNow && <span className="badge badge-success">Běží na serveru</span>}
+                      </div>
+                      <div className="list-row-sub">
+                        <span>ID: {ver.id}</span>
+                        <span>Velikost: {formatBytes(ver.sizeBytes)}</span>
+                        <span>Nainstalováno: {ver.installedAt}</span>
+                        {ver.lastPlayedAt && (
+                          <span>Hráno: {ver.lastPlayedAt} ({ver.playCount ?? 0}×)</span>
+                        )}
+                        {ver.note && <span>Poznámka: {ver.note}</span>}
+                        {ver.commitMessage && (
+                          <span title={ver.commitMessage}>Commit: {ver.commitMessage}</span>
+                        )}
+                      </div>
                     </div>
-                    <div className="list-row-sub">
-                      <span>ID: {ver.id}</span>
-                      <span>Velikost: {formatBytes(ver.sizeBytes)}</span>
-                      <span>Nainstalováno: {ver.installedAt}</span>
-                      {ver.commitMessage && (
-                        <span title={ver.commitMessage}>Commit: {ver.commitMessage}</span>
+                    <div className="list-row-actions" style={{ flexWrap: 'wrap' }}>
+                      {branchUpdate && !buildRunning && (
+                        <button
+                          type="button"
+                          className="btn btn-sea"
+                          onClick={() => onBuildBranch(branchUpdate.branch)}
+                        >
+                          Aktualizovat ({branchUpdate.remoteShortSha})
+                        </button>
                       )}
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          if (isEditing) {
+                            setEditingId(null);
+                          } else {
+                            setEditingId(ver.id);
+                            setEditLabel(ver.customLabel ?? '');
+                            setEditNote(ver.note ?? '');
+                          }
+                        }}
+                      >
+                        {isEditing ? 'Zrušit úpravy' : 'Upravit'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${ver.pinned ? 'btn-sea' : ''}`}
+                        onClick={() => onTogglePinVersion(ver.id, !ver.pinned)}
+                      >
+                        {ver.pinned ? 'Odepnout' : 'Připnout'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${isActive ? '' : 'btn-sea'}`}
+                        disabled={isActive}
+                        onClick={() => onActivateVersion(ver.id)}
+                      >
+                        {isActive ? 'Vybráno' : 'Použít'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={buildRunning}
+                        onClick={() => onReinstallVersion(ver)}
+                      >
+                        Reinstalovat
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={isServedNow}
+                        title={
+                          isServedNow
+                            ? 'Verzi právě používá běžící server. Nejprve server zastavte.'
+                            : 'Smazat nainstalovanou verzi'
+                        }
+                        onClick={() => onRequestUninstallVersion(ver)}
+                      >
+                        Odinstalovat
+                      </button>
                     </div>
                   </div>
-                  <div className="list-row-actions">
-                    <button
-                      type="button"
-                      className={`btn ${ver.pinned ? 'btn-sea' : ''}`}
-                      onClick={() => onTogglePinVersion(ver.id, !ver.pinned)}
+
+                  {isEditing && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                        paddingTop: '8px',
+                        borderTop: '1px solid var(--border-glass)',
+                      }}
                     >
-                      {ver.pinned ? 'Odepnout' : 'Připnout'}
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn ${isActive ? '' : 'btn-sea'}`}
-                      disabled={isActive}
-                      onClick={() => onActivateVersion(ver.id)}
-                    >
-                      {isActive ? 'Vybráno' : 'Použít'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      disabled={isServedNow}
-                      title={
-                        isServedNow
-                          ? 'Verzi právě používá běžící server. Nejprve server zastavte.'
-                          : 'Smazat nainstalovanou verzi'
-                      }
-                      onClick={() => onRequestDeleteVersion(ver)}
-                    >
-                      Smazat
-                    </button>
-                  </div>
+                      <input
+                        type="text"
+                        className="input"
+                        style={{ flex: '1 1 160px' }}
+                        placeholder="Vlastní název (např. RTX 5060 baseline)…"
+                        value={editLabel}
+                        onChange={(e) => setEditLabel(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        className="input"
+                        style={{ flex: '2 1 220px' }}
+                        placeholder="Poznámka ke slotu…"
+                        value={editNote}
+                        onChange={(e) => setEditNote(e.target.value)}
+                      />
+                      <input
+                        type="number"
+                        min={1024}
+                        max={65535}
+                        className="input input-mono"
+                        style={{ width: '100px' }}
+                        placeholder={String(config.port)}
+                        value={portDrafts[ver.id] ?? (customPort ? String(customPort) : '')}
+                        onChange={(e) =>
+                          setPortDrafts((prev) => ({ ...prev, [ver.id]: e.target.value }))
+                        }
+                      />
+                      <select
+                        className="select"
+                        aria-label="Profil prohlížeče pro slot"
+                        value={assignedProfileId}
+                        onChange={(e) => {
+                          const nextProfiles = { ...(config.versionProfiles ?? {}) };
+                          nextProfiles[ver.id] = e.target.value;
+                          void onSaveConfig({ ...config, versionProfiles: nextProfiles });
+                        }}
+                      >
+                        {(config.browserProfiles ?? []).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            Profil: {p.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-sea"
+                        onClick={() => {
+                          void onUpdateVersionMeta(
+                            ver.id,
+                            editLabel.trim() || null,
+                            editNote.trim() || null
+                          );
+                          const rawPort = (portDrafts[ver.id] ?? '').trim();
+                          const nextPorts = { ...(config.versionPorts ?? {}) };
+                          if (!rawPort) {
+                            delete nextPorts[ver.id];
+                          } else {
+                            const n = Number(rawPort);
+                            if (Number.isInteger(n) && n >= 1024 && n <= 65535) {
+                              nextPorts[ver.id] = n;
+                            }
+                          }
+                          void onSaveConfig({ ...config, versionPorts: nextPorts });
+                          setEditingId(null);
+                        }}
+                      >
+                        Uložit
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}

@@ -14,6 +14,12 @@ export type BenchmarkWindowSize =
   | 'maximized';
 export type TabId = 'home' | 'versions' | 'storage' | 'backups' | 'settings';
 
+export interface BrowserProfile {
+  id: string;
+  name: string;
+  mode: ProfileMode;
+}
+
 export interface LauncherConfig {
   port: number;
   activeSource: string;
@@ -33,6 +39,10 @@ export interface LauncherConfig {
   replaceSameCommitSlot?: boolean;
   lastNpmCiSec?: number | null;
   lastNpmBuildSec?: number | null;
+  browserProfiles?: BrowserProfile[];
+  defaultProfileId?: string;
+  versionPorts?: Record<string, number>;
+  versionProfiles?: Record<string, string>;
 }
 
 export interface ServerStatus {

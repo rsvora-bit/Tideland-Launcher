@@ -58,6 +58,7 @@ export function SettingsView({
   const [portInput, setPortInput] = useState(String(config.port));
   const [portError, setPortError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [newProfileName, setNewProfileName] = useState('');
 
   useEffect(() => {
     setPortInput(String(config.port));
@@ -317,6 +318,97 @@ export function SettingsView({
               zatímco <strong>Oddělený profil</strong> má vlastní čisté savy ve složce{' '}
               <code>browser-profiles\isolated</code>.
             </span>
+          </div>
+
+          <div className="field-row" style={{ marginTop: '14px' }}>
+            <span className="field-label">Pojmenované profily prohlížeče</span>
+            <div className="item-list">
+              {(config.browserProfiles ?? []).map((prof) => {
+                const isDefault = (config.defaultProfileId ?? config.profileMode) === prof.id;
+                const isBuiltin = prof.id === 'system' || prof.id === 'isolated';
+                return (
+                  <div key={prof.id} className="list-row" style={{ padding: '8px 10px' }}>
+                    <div className="list-row-main">
+                      <div className="list-row-title">
+                        <span>{prof.name}</span>
+                        <span className="badge">{prof.mode === 'system' ? 'Systémový' : 'Izolovaný'}</span>
+                        {isDefault && <span className="badge badge-sea">Výchozí</span>}
+                      </div>
+                    </div>
+                    <div className="list-row-actions">
+                      {!isDefault && (
+                        <button
+                          type="button"
+                          className="btn btn-sea"
+                          onClick={() =>
+                            commitConfig({
+                              defaultProfileId: prof.id,
+                              profileMode: prof.mode,
+                            })
+                          }
+                        >
+                          Nastavit výchozí
+                        </button>
+                      )}
+                      {!isBuiltin && (
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          onClick={() => {
+                            const nextProfiles = (config.browserProfiles ?? []).filter(
+                              (p) => p.id !== prof.id
+                            );
+                            const nextDefault =
+                              isDefault ? 'system' : config.defaultProfileId;
+                            commitConfig({
+                              browserProfiles: nextProfiles,
+                              defaultProfileId: nextDefault,
+                              profileMode: isDefault ? 'system' : config.profileMode,
+                            });
+                          }}
+                        >
+                          Smazat
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="inline-group" style={{ marginTop: '8px' }}>
+              <input
+                type="text"
+                className="input"
+                placeholder="Název nového izolovaného profilu (např. Testování)…"
+                value={newProfileName}
+                onChange={(e) => setNewProfileName(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-sea"
+                disabled={!newProfileName.trim() || saving}
+                onClick={() => {
+                  const trimmed = newProfileName.trim();
+                  const safeId =
+                    'prof-' +
+                    trimmed
+                      .toLowerCase()
+                      .replace(/[^a-z0-9]+/g, '-')
+                      .replace(/^-+|-+$/g, '')
+                      .slice(0, 24) +
+                    '-' +
+                    Date.now().toString(36).slice(-4);
+                  const next = [
+                    ...(config.browserProfiles ?? []),
+                    { id: safeId, name: trimmed, mode: 'isolated' as const },
+                  ];
+                  setNewProfileName('');
+                  void commitConfig({ browserProfiles: next });
+                }}
+              >
+                + Přidat profil
+              </button>
+            </div>
           </div>
         </section>
       </div>

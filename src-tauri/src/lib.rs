@@ -43,7 +43,8 @@ use versions::{
     build_storage_usage_stats, check_free_disk_space_for_build, cleanup_unpinned_versions,
     compute_detailed_storage_sizes, create_baseline_manifest, delete_installed_version,
     download_github_release_asset, fetch_github_releases, import_zip_build,
-    list_installed_versions, replace_version_dist_preserving_meta, set_version_pinned,
+    list_installed_versions, record_version_play_start, record_version_playtime,
+    replace_version_dist_preserving_meta, set_version_pinned, update_version_meta,
     verify_version_integrity, CleanupSummary, DetailedStorageSizes, GithubReleaseInfo,
     InstalledVersion, IntegrityReport, StorageUsageStats, VersionSource,
 };
@@ -94,6 +95,7 @@ pub struct AppState {
     pub update_caches: UpdateCaches,
     pub last_updates: Arc<AsyncMutex<Option<UpdateCheckResult>>>,
     pub cached_dir_sizes: Arc<Mutex<Option<DetailedStorageSizes>>>,
+    pub active_play_session: Arc<Mutex<Option<(String, std::time::Instant)>>>,
     logs: Arc<Mutex<LogStore>>,
 }
 
@@ -146,6 +148,7 @@ impl AppState {
             update_caches: UpdateCaches::default(),
             last_updates: Arc::new(AsyncMutex::new(None)),
             cached_dir_sizes: Arc::new(Mutex::new(None)),
+            active_play_session: Arc::new(Mutex::new(None)),
             logs: Arc::new(Mutex::new(LogStore {
                 next_id,
                 entries: initial_logs,
@@ -253,6 +256,11 @@ fn compute_effective_port(config: &LauncherConfig, versions: &[InstalledVersion]
     } else {
         false
     };
+    if let Some(ver_id) = config.active_source.strip_prefix("version:") {
+        if let Some(&custom_port) = config.version_ports.get(ver_id) {
+            return custom_port;
+        }
+    }
     effective_port_for_source(config, is_dev_channel)
 }
 
@@ -666,7 +674,15 @@ async fn ensure_server_running_inner(
 ) -> Result<(ServerStatus, u16), AppError> {
     let (source_id, source_label, dist_dir, is_dev_channel) =
         resolve_active_source(state, config)?;
-    let port = effective_port_for_source(config, is_dev_channel);
+    let port = if let Some(ver_id) = config.active_source.strip_prefix("version:") {
+        config
+            .version_ports
+            .get(ver_id)
+            .copied()
+            .unwrap_or_else(|| effective_port_for_source(config, is_dev_channel))
+    } else {
+        effective_port_for_source(config, is_dev_channel)
+    };
     let canon_dist = fs::canonicalize(&dist_dir).map_err(|err| {
         AppError::io("Nepodařilo se zkanonikalizovat složku buildu.", err)
     })?;
@@ -713,11 +729,32 @@ async fn start_server_only(
     Ok(status)
 }
 
+fn flush_active_play_session(state: &AppState, app: Option<&AppHandle>) {
+    let session = state
+        .active_play_session
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    if let Some((ver_id, started)) = session {
+        let secs = started.elapsed().as_secs();
+        if secs > 0 {
+            if let Err(err) = record_version_playtime(&state.versions_dir(), &ver_id, secs) {
+                state.append_log(
+                    app,
+                    "warn",
+                    &format!("Nepodařilo se zapsat herní čas pro {ver_id}: {}", err.message),
+                );
+            }
+        }
+    }
+}
+
 #[tauri::command]
 async fn stop_server(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ServerStatus, AppError> {
+    flush_active_play_session(&state, Some(&app));
     let mut srv_guard = state.server.lock().await;
     if let Some(handle) = srv_guard.take() {
         let port = handle.port;
@@ -746,16 +783,45 @@ async fn launch_game(
 ) -> Result<BrowserLaunchResult, AppError> {
     let cfg = read_config_clone(&state)?;
     let (_server, port) = ensure_server_running_inner(&app, &state, &cfg).await?;
+
+    let active_profile_id = cfg
+        .active_source
+        .strip_prefix("version:")
+        .and_then(|vid| cfg.version_profiles.get(vid))
+        .cloned()
+        .unwrap_or_else(|| cfg.default_profile_id.clone());
+
+    let (eff_profile_mode, eff_profile_dir_name) = cfg
+        .browser_profiles
+        .iter()
+        .find(|p| p.id == active_profile_id)
+        .map(|p| (p.mode, Some(p.id.as_str())))
+        .unwrap_or((cfg.profile_mode, None));
+
     let result = launch_browser_app(
         &state.app_data_dir,
         port,
         cfg.browser_choice,
         cfg.custom_browser_path.as_deref(),
-        cfg.profile_mode,
+        eff_profile_mode,
+        eff_profile_dir_name,
         cfg.benchmark_unbounded_fps,
         cfg.benchmark_disable_vsync,
         cfg.benchmark_window_size,
     )?;
+
+    if let Some(ver_id) = cfg.active_source.strip_prefix("version:") {
+        flush_active_play_session(&state, Some(&app));
+        if let Err(err) = record_version_play_start(&state.versions_dir(), ver_id) {
+            state.append_log(
+                Some(&app),
+                "warn",
+                &format!("Nepodařilo se zapsat spuštění verze {ver_id}: {}", err.message),
+            );
+        } else if let Ok(mut g) = state.active_play_session.lock() {
+            *g = Some((ver_id.to_string(), std::time::Instant::now()));
+        }
+    }
 
     state.append_log(
         Some(&app),
@@ -846,6 +912,30 @@ async fn set_version_pinned_cmd(
             id,
             if pinned { "připnuta" } else { "odepnuta" }
         ),
+    );
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn update_version_meta_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    custom_label: Option<String>,
+    note: Option<String>,
+) -> Result<InstalledVersion, AppError> {
+    let versions_dir = state.versions_dir();
+    let id_clone = id.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        update_version_meta(&versions_dir, &id_clone, custom_label, note)
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při úpravě metadat verze.", err))??;
+
+    state.append_log(
+        Some(&app),
+        "info",
+        &format!("Upraveny poznámky/název pro verzi {id}."),
     );
     Ok(updated)
 }
@@ -1202,12 +1292,17 @@ async fn uninstall_version_cmd(
     state.invalidate_storage_cache();
     let versions_dir_after = state.versions_dir();
     let mut cfg = read_config_clone(&state)?;
+    let mut cfg_changed = cfg.version_ports.remove(&id).is_some()
+        || cfg.version_profiles.remove(&id).is_some();
     if cfg.active_source == format!("version:{id}") {
         cfg.active_source = list_installed_versions(&versions_dir_after)
             .ok()
             .and_then(|list| list.into_iter().next())
             .map(|v| format!("version:{}", v.id))
             .unwrap_or_else(|| "dev".to_string());
+        cfg_changed = true;
+    }
+    if cfg_changed {
         save_config_atomic(&state.config_path, &cfg)?;
         if let Ok(mut guard) = state.config.lock() {
             *guard = cfg;
@@ -1735,6 +1830,7 @@ pub fn run() {
             list_versions_cmd,
             import_zip_version,
             set_version_pinned_cmd,
+            update_version_meta_cmd,
             cleanup_unpinned_versions_cmd,
             fetch_github_releases_cmd,
             download_github_release_cmd,
@@ -1768,6 +1864,7 @@ pub fn run() {
     app.run(|app_handle, event| match event {
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {
             let state = app_handle.state::<AppState>();
+            flush_active_play_session(&state, None);
             let is_final_exit = matches!(event, RunEvent::Exit);
             let srv = state.server.clone();
             let build = state.active_build.clone();

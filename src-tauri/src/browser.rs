@@ -155,6 +155,7 @@ pub fn launch_browser_app(
     browser_choice: BrowserChoice,
     custom_browser_path: Option<&str>,
     profile_mode: ProfileMode,
+    profile_dir_name: Option<&str>,
     benchmark_unbounded_fps: bool,
     benchmark_disable_vsync: bool,
     benchmark_window_size: BenchmarkWindowSize,
@@ -162,7 +163,11 @@ pub fn launch_browser_app(
     let (browser_name, exe_path) =
         resolve_browser_executable(browser_choice, custom_browser_path)?;
 
-    let isolated_dir = app_data_dir.join("browser-profiles").join("isolated");
+    let folder = profile_dir_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("isolated");
+    let isolated_dir = app_data_dir.join("browser-profiles").join(folder);
     if profile_mode == ProfileMode::Isolated {
         std::fs::create_dir_all(&isolated_dir).map_err(|err| {
             AppError::io(
@@ -181,12 +186,17 @@ pub fn launch_browser_app(
         benchmark_window_size,
     )?;
 
-    let child = Command::new(&exe_path).args(&args).spawn().map_err(|err| {
+    let mut child = Command::new(&exe_path).args(&args).spawn().map_err(|err| {
         AppError::io(
             format!("Nepodařilo se spustit prohlížeč {browser_name}."),
             err,
         )
     })?;
+
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 
     Ok(BrowserLaunchResult {
         browser_name,
@@ -196,7 +206,7 @@ pub fn launch_browser_app(
         benchmark_unbounded_fps,
         benchmark_disable_vsync,
         benchmark_window_size,
-        pid: child.id(),
+        pid,
     })
 }
 

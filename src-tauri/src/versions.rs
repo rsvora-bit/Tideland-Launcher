@@ -897,6 +897,106 @@ fn write_version_meta_atomic(
         })
 }
 
+pub fn update_version_meta(
+    versions_root: &Path,
+    id: &str,
+    custom_label: Option<String>,
+    note: Option<String>,
+) -> Result<InstalledVersion, AppError> {
+    if !is_safe_identifier(id) {
+        return Err(AppError::invalid_input(
+            "Neplatný identifikátor verze.",
+            id.to_string(),
+        ));
+    }
+    let version_dir = versions_root.join(id);
+    let meta_path = version_dir.join("meta.json");
+    if !meta_path.is_file() {
+        return Err(AppError::not_found(
+            "Vybraná verze v knihovně neexistuje.",
+            version_dir.display().to_string(),
+        ));
+    }
+    let raw = fs::read_to_string(&meta_path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst meta.json verze.", err))?;
+    let mut meta: VersionMetadataFile =
+        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).map_err(|err| {
+            AppError::invalid_input("Poškozený soubor meta.json verze.", err.to_string())
+        })?;
+    meta.custom_label = custom_label.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    meta.note = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    write_version_meta_atomic(&version_dir, &meta)?;
+
+    Ok(InstalledVersion {
+        id: meta.id,
+        name: meta.name,
+        version: meta.version,
+        source: meta.source,
+        installed_at: meta.installed_at,
+        size_bytes: meta.size_bytes,
+        dist_path: version_dir.join("dist").to_string_lossy().to_string(),
+        release_tag: meta.release_tag,
+        asset_name: meta.asset_name,
+        branch: meta.branch,
+        commit_sha: meta.commit_sha,
+        commit_message: meta.commit_message,
+        pinned: meta.pinned,
+        release_notes: meta.release_notes,
+        changelog_snapshot: meta.changelog_snapshot,
+        custom_label: meta.custom_label,
+        note: meta.note,
+        last_played_at: meta.last_played_at,
+        play_count: meta.play_count,
+        playtime_seconds: meta.playtime_seconds,
+        checksum_status: meta.checksum_status,
+        sha256: meta.sha256,
+        file_count: meta.file_count,
+    })
+}
+
+pub fn record_version_play_start(versions_root: &Path, id: &str) -> Result<(), AppError> {
+    if !is_safe_identifier(id) {
+        return Ok(());
+    }
+    let version_dir = versions_root.join(id);
+    let meta_path = version_dir.join("meta.json");
+    if !meta_path.is_file() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(&meta_path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst meta.json verze.", err))?;
+    let mut meta: VersionMetadataFile =
+        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).map_err(|err| {
+            AppError::invalid_input("Poškozený soubor meta.json verze.", err.to_string())
+        })?;
+    meta.last_played_at = Some(Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+    meta.play_count = meta.play_count.saturating_add(1);
+    write_version_meta_atomic(&version_dir, &meta)
+}
+
+pub fn record_version_playtime(
+    versions_root: &Path,
+    id: &str,
+    delta_seconds: u64,
+) -> Result<(), AppError> {
+    if delta_seconds == 0 || !is_safe_identifier(id) {
+        return Ok(());
+    }
+    let version_dir = versions_root.join(id);
+    let meta_path = version_dir.join("meta.json");
+    if !meta_path.is_file() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(&meta_path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst meta.json verze.", err))?;
+    let mut meta: VersionMetadataFile =
+        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).map_err(|err| {
+            AppError::invalid_input("Poškozený soubor meta.json verze.", err.to_string())
+        })?;
+    meta.playtime_seconds = meta.playtime_seconds.saturating_add(delta_seconds);
+    write_version_meta_atomic(&version_dir, &meta)
+}
+
 pub fn set_version_pinned(
     versions_root: &Path,
     id: &str,

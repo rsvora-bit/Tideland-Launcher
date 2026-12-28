@@ -76,6 +76,8 @@ export const launcherApi = {
     invoke<InstalledVersion>('import_zip_version', { zipPath, customName }),
   setVersionPinned: (id: string, pinned: boolean) =>
     invoke<InstalledVersion>('set_version_pinned_cmd', { id, pinned }),
+  updateVersionMeta: (id: string, customLabel: string | null, note: string | null) =>
+    invoke<InstalledVersion>('update_version_meta_cmd', { id, customLabel, note }),
   cleanupUnpinnedVersions: () =>
     invoke<CleanupSummary>('cleanup_unpinned_versions_cmd'),
   fetchGithubReleases: () =>

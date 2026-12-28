@@ -1,5 +1,6 @@
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -42,6 +43,14 @@ pub enum BenchmarkWindowSize {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct BrowserProfile {
+    pub id: String,
+    pub name: String,
+    pub mode: ProfileMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct LauncherConfig {
     #[serde(default = "default_port")]
     pub port: u16,
@@ -79,6 +88,14 @@ pub struct LauncherConfig {
     pub last_npm_ci_sec: Option<u32>,
     #[serde(default)]
     pub last_npm_build_sec: Option<u32>,
+    #[serde(default = "default_browser_profiles")]
+    pub browser_profiles: Vec<BrowserProfile>,
+    #[serde(default)]
+    pub default_profile_id: String,
+    #[serde(default)]
+    pub version_ports: BTreeMap<String, u16>,
+    #[serde(default)]
+    pub version_profiles: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +120,21 @@ fn default_tracked_branches() -> Vec<String> {
     vec!["main".to_string()]
 }
 
+fn default_browser_profiles() -> Vec<BrowserProfile> {
+    vec![
+        BrowserProfile {
+            id: "system".to_string(),
+            name: "Systémový".to_string(),
+            mode: ProfileMode::System,
+        },
+        BrowserProfile {
+            id: "isolated".to_string(),
+            name: "Izolovaný".to_string(),
+            mode: ProfileMode::Isolated,
+        },
+    ]
+}
+
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
@@ -124,6 +156,10 @@ impl Default for LauncherConfig {
             replace_same_commit_slot: true,
             last_npm_ci_sec: None,
             last_npm_build_sec: None,
+            browser_profiles: default_browser_profiles(),
+            default_profile_id: "system".to_string(),
+            version_ports: BTreeMap::new(),
+            version_profiles: BTreeMap::new(),
         }
     }
 }
@@ -207,6 +243,24 @@ pub fn validate_config(config: &LauncherConfig) -> Result<(), AppError> {
             return Err(AppError::invalid_input(
                 format!("Název sledované větve '{branch}' obsahuje nepovolené znaky."),
                 format!("Invalid tracked branch: {branch}"),
+            ));
+        }
+    }
+
+    for (ver_id, port) in &config.version_ports {
+        if !is_safe_identifier(ver_id) || *port < 1024 {
+            return Err(AppError::invalid_input(
+                format!("Neplatný port ({port}) pro verzi '{ver_id}'."),
+                format!("versionPorts[{ver_id}]={port}"),
+            ));
+        }
+    }
+
+    for (ver_id, prof_id) in &config.version_profiles {
+        if !is_safe_identifier(ver_id) || !is_safe_identifier(prof_id) {
+            return Err(AppError::invalid_input(
+                format!("Neplatná vazba profilu '{prof_id}' pro verzi '{ver_id}'."),
+                format!("versionProfiles[{ver_id}]={prof_id}"),
             ));
         }
     }
@@ -304,6 +358,50 @@ pub fn load_config_from_path(path: &Path) -> ConfigLoadResult {
                 fixes.push("neplatné názvy sledovaných větví byly odstraněny".to_string());
             }
 
+            if cfg.browser_profiles.is_empty() {
+                cfg.browser_profiles = default_browser_profiles();
+            } else {
+                cfg.browser_profiles.retain(|p| is_safe_identifier(&p.id) && !p.name.trim().is_empty());
+                if cfg.browser_profiles.is_empty() {
+                    cfg.browser_profiles = default_browser_profiles();
+                }
+            }
+
+            if cfg.default_profile_id.trim().is_empty()
+                || !cfg.browser_profiles.iter().any(|p| p.id == cfg.default_profile_id)
+            {
+                cfg.default_profile_id = match cfg.profile_mode {
+                    ProfileMode::System => "system".to_string(),
+                    ProfileMode::Isolated => "isolated".to_string(),
+                };
+            }
+
+            let bad_ports: Vec<String> = cfg
+                .version_ports
+                .iter()
+                .filter(|(k, v)| !is_safe_identifier(k) || **v < 1024)
+                .map(|(k, _)| k.clone())
+                .collect();
+            if !bad_ports.is_empty() {
+                for k in bad_ports {
+                    cfg.version_ports.remove(&k);
+                }
+                fixes.push("neplatné porty jednotlivých verzí byly odstraněny".to_string());
+            }
+
+            let bad_profiles: Vec<String> = cfg
+                .version_profiles
+                .iter()
+                .filter(|(k, v)| !is_safe_identifier(k) || !is_safe_identifier(v))
+                .map(|(k, _)| k.clone())
+                .collect();
+            if !bad_profiles.is_empty() {
+                for k in bad_profiles {
+                    cfg.version_profiles.remove(&k);
+                }
+                fixes.push("neplatné vazby profilů verzí byly odstraněny".to_string());
+            }
+
             let warning = if fixes.is_empty() {
                 None
             } else {
@@ -362,6 +460,24 @@ pub fn save_config_atomic(path: &Path, config: &LauncherConfig) -> Result<(), Ap
         let _ = fs::remove_file(&tmp_path);
         AppError::io("Nepodařilo se atomicky uložit config.json.", err)
     })?;
+
+    for (ver_id, port) in &config.version_ports {
+        if !is_safe_identifier(ver_id) || *port < 1024 {
+            return Err(AppError::invalid_input(
+                format!("Neplatný port ({port}) pro verzi '{ver_id}'."),
+                format!("versionPorts[{ver_id}]={port}"),
+            ));
+        }
+    }
+
+    for (ver_id, prof_id) in &config.version_profiles {
+        if !is_safe_identifier(ver_id) || !is_safe_identifier(prof_id) {
+            return Err(AppError::invalid_input(
+                format!("Neplatná vazba profilu '{prof_id}' pro verzi '{ver_id}'."),
+                format!("versionProfiles[{ver_id}]={prof_id}"),
+            ));
+        }
+    }
 
     Ok(())
 }
@@ -445,6 +561,10 @@ mod tests {
             replace_same_commit_slot: true,
             last_npm_ci_sec: Some(18),
             last_npm_build_sec: Some(12),
+            browser_profiles: default_browser_profiles(),
+            default_profile_id: "isolated".to_string(),
+            version_ports: BTreeMap::new(),
+            version_profiles: BTreeMap::new(),
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");

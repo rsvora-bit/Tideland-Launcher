@@ -431,6 +431,20 @@ export function App() {
     }
   };
 
+  const handleUpdateVersionMeta = async (
+    id: string,
+    customLabel: string | null,
+    note: string | null
+  ) => {
+    try {
+      await launcherApi.updateVersionMeta(id, customLabel, note);
+      await loadSnapshot({ silent: true });
+      setBanner({ kind: 'success', text: 'Metadata verze byla uložena.' });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
   const handleTogglePinVersion = async (id: string, pinned: boolean) => {
     try {
       await launcherApi.setVersionPinned(id, pinned);
@@ -766,8 +780,11 @@ export function App() {
               onImportZip={handleImportZip}
               onActivateVersion={(id) => void handleSelectSource(`version:${id}`)}
               onTogglePinVersion={handleTogglePinVersion}
-              onRequestDeleteVersion={(ver) =>
-                setPendingConfirm({ kind: 'version', item: ver })
+              onUpdateVersionMeta={handleUpdateVersionMeta}
+              onSaveConfig={handleSaveConfig}
+              onReinstallVersion={(ver) => void handleReinstallVersion(ver)}
+              onRequestUninstallVersion={(ver) =>
+                setPendingConfirm({ kind: 'uninstall', item: ver })
               }
               onRequestCleanupUnpinned={() =>
                 setPendingConfirm({
