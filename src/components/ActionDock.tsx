@@ -8,6 +8,7 @@ import type {
 
 interface ActionDockProps {
   config: LauncherConfig;
+  effectivePort: number;
   server: ServerStatus;
   devStatus: DevRepoStatus;
   activeVersionExists: boolean;
@@ -27,6 +28,7 @@ interface ActionDockProps {
 
 export function ActionDock({
   config,
+  effectivePort,
   server,
   devStatus,
   activeVersionExists,
@@ -76,12 +78,18 @@ export function ActionDock({
         </button>
 
         <span className="badge badge-sea" title="Lokální port pro localStorage savy">
-          127.0.0.1:{config.port}
+          127.0.0.1:{effectivePort}
         </span>
 
-        {config.benchmarkUnboundedFps && (
+        {!config.friendMode && config.benchmarkUnboundedFps && (
           <span className="badge badge-warn" title="Benchmark režim: --disable-frame-rate-limit">
             FPS bez limitu
+          </span>
+        )}
+
+        {!config.friendMode && config.benchmarkDisableVsync && (
+          <span className="badge badge-warn" title="Benchmark režim: --disable-gpu-vsync">
+            VSync vypnut
           </span>
         )}
 
@@ -90,7 +98,7 @@ export function ActionDock({
             <div className="progress-track" aria-label="Průběh sestavení">
               <div className="progress-fill progress-indeterminate" />
             </div>
-            <span className="field-hint">Sestavuji dev build…</span>
+            <span className="field-hint">Sestavuji build…</span>
           </div>
         )}
 

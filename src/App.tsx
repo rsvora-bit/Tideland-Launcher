@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
-import { launcherApi, normalizeAppError } from './api/launcher';
+import { formatBytes, launcherApi, normalizeAppError } from './api/launcher';
 import { ActionDock } from './components/ActionDock';
 import { BackupsView } from './components/BackupsView';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -19,6 +19,7 @@ import type {
   ProfileMode,
   SaveBackupEntry,
   TabId,
+  UpdateCheckResult,
 } from './types';
 
 const DEFAULT_CONFIG: LauncherConfig = {
@@ -29,12 +30,19 @@ const DEFAULT_CONFIG: LauncherConfig = {
   customBrowserPath: null,
   profileMode: 'system',
   benchmarkUnboundedFps: false,
+  benchmarkDisableVsync: false,
+  benchmarkWindowSize: 'default',
   autoStopServerOnExit: true,
+  trackedBranches: ['main'],
+  autoTrackLatestDev: true,
+  perChannelPort: false,
+  friendMode: false,
 };
 
 type PendingConfirm =
   | { kind: 'version'; item: InstalledVersion }
-  | { kind: 'backup'; item: SaveBackupEntry };
+  | { kind: 'backup'; item: SaveBackupEntry }
+  | { kind: 'cleanupUnpinned'; count: number };
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('home');
@@ -53,15 +61,15 @@ export function App() {
   const [launching, setLaunching] = useState(false);
   const [importingZip, setImportingZip] = useState(false);
 
-  const [releases, setReleases] = useState<GithubReleaseInfo[]>([]);
-  const [releasesLoading, setReleasesLoading] = useState(false);
-  const [releasesError, setReleasesError] = useState<string | null>(null);
-  const [releasesLoadedOnce, setReleasesLoadedOnce] = useState(false);
+  const [updates, setUpdates] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressEvent | null>(null);
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+
   const lastBackdropKeyRef = useRef<string | null>(null);
+  const initialUpdateCheckRanRef = useRef(false);
 
   const refreshBackdrop = useCallback(async (key: string) => {
     if (lastBackdropKeyRef.current === key) return;
@@ -89,6 +97,9 @@ export function App() {
         setSnapshot(snap);
         setBuildRunning(snap.buildRunning);
         setLogs(initialLogs);
+        if (snap.lastUpdates) {
+          setUpdates(snap.lastUpdates);
+        }
         if (snap.configWarning) {
           setBanner({ kind: 'warn', text: snap.configWarning });
         }
@@ -110,30 +121,33 @@ export function App() {
     [refreshBackdrop]
   );
 
-  const refreshReleases = useCallback(async () => {
-    setReleasesLoading(true);
-    setReleasesError(null);
+  const handleCheckUpdates = useCallback(async (force: boolean) => {
+    setCheckingUpdates(true);
     try {
-      const list = await launcherApi.fetchGithubReleases();
-      setReleases(list);
-      setReleasesLoadedOnce(true);
+      const res = await launcherApi.checkUpdates(force);
+      setUpdates(res);
+      if (force && res.launcherUpdate?.updateAvailable) {
+        setBanner({
+          kind: 'warn',
+          text: `Vyšla nová verze Tideland Launcheru (${res.launcherUpdate.latestTag}).`,
+        });
+      }
     } catch (err) {
       const parsed = normalizeAppError(err);
-      setReleasesError(parsed.message);
+      setBanner({ kind: 'error', text: parsed.message });
     } finally {
-      setReleasesLoading(false);
+      setCheckingUpdates(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadSnapshot({ silent: false });
-  }, [loadSnapshot]);
-
-  useEffect(() => {
-    if (activeTab === 'versions' && !releasesLoadedOnce && !releasesLoading) {
-      void refreshReleases();
-    }
-  }, [activeTab, releasesLoadedOnce, releasesLoading, refreshReleases]);
+    void loadSnapshot({ silent: false }).then(() => {
+      if (!initialUpdateCheckRanRef.current) {
+        initialUpdateCheckRanRef.current = true;
+        void handleCheckUpdates(false);
+      }
+    });
+  }, [loadSnapshot, handleCheckUpdates]);
 
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
@@ -211,6 +225,20 @@ export function App() {
     await handleSaveConfig({ ...snapshot.config, profileMode: mode });
   };
 
+  const handleToggleTrackBranch = async (branch: string) => {
+    if (!snapshot) return;
+    const current = snapshot.config.trackedBranches;
+    const exists = current.includes(branch);
+    const nextBranches = exists
+      ? current.filter((b) => b !== branch)
+      : [...current, branch];
+    if (nextBranches.length === 0) {
+      nextBranches.push('main');
+    }
+    await handleSaveConfig({ ...snapshot.config, trackedBranches: nextBranches });
+    void handleCheckUpdates(false);
+  };
+
   const handlePickDevRepo = async () => {
     try {
       const selected = await openDialog({
@@ -251,6 +279,16 @@ export function App() {
       setBanner(null);
       setLogsOpen(true);
       await launcherApi.triggerDevBuild();
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleBuildBranch = async (branch: string) => {
+    try {
+      setBanner(null);
+      setLogsOpen(true);
+      await launcherApi.buildBranchSnapshot(branch);
     } catch (err) {
       showError(err);
     }
@@ -335,15 +373,29 @@ export function App() {
         releaseName: rel.name,
         assetName: rel.zipAsset.name,
         downloadUrl: rel.zipAsset.downloadUrl,
+        releaseNotes: rel.body.trim().length > 0 ? rel.body : null,
       });
       await loadSnapshot({ silent: true });
-      await refreshReleases();
+      await handleCheckUpdates(false);
       setBanner({
         kind: 'success',
         text: `Release ${rel.tagName} byl stažen a nainstalován (${installed.id}).`,
       });
     } catch (err) {
       setDownloadProgress(null);
+      showError(err);
+    }
+  };
+
+  const handleTogglePinVersion = async (id: string, pinned: boolean) => {
+    try {
+      await launcherApi.setVersionPinned(id, pinned);
+      await loadSnapshot({ silent: true });
+      setBanner({
+        kind: 'success',
+        text: pinned ? 'Verze byla připnuta.' : 'Verze byla odepnuta.',
+      });
+    } catch (err) {
       showError(err);
     }
   };
@@ -382,24 +434,48 @@ export function App() {
     }
   };
 
-  const handleConfirmDelete = async () => {
+  const handleExportDiagnostics = async () => {
+    try {
+      const dest = await saveDialog({
+        title: 'Exportovat sanitizovaný diagnostický report',
+        defaultPath: 'tideland-launcher-diagnostics.json',
+        filters: [{ name: 'JSON report', extensions: ['json'] }],
+      });
+      if (!dest) return;
+      await launcherApi.exportDiagnostics(dest);
+      setBanner({
+        kind: 'success',
+        text: `Sanitizovaná diagnostika uložena do ${dest}.`,
+      });
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleConfirmAction = async () => {
     if (!pendingConfirm) return;
     setConfirmBusy(true);
     try {
       if (pendingConfirm.kind === 'version') {
         await launcherApi.deleteVersion(pendingConfirm.item.id);
         await loadSnapshot({ silent: true });
-        if (releasesLoadedOnce) await refreshReleases();
         setBanner({
           kind: 'success',
           text: `Verze ${pendingConfirm.item.name} byla smazána.`,
         });
-      } else {
+      } else if (pendingConfirm.kind === 'backup') {
         await launcherApi.deleteBackup(pendingConfirm.item.id);
         await loadSnapshot({ silent: true });
         setBanner({
           kind: 'success',
           text: `Záloha ${pendingConfirm.item.fileName} byla smazána.`,
+        });
+      } else {
+        const summary = await launcherApi.cleanupUnpinnedVersions();
+        await loadSnapshot({ silent: true });
+        setBanner({
+          kind: 'success',
+          text: `Vyčištěno ${summary.deletedCount} nepřipnutých buildů (uvolněno ${formatBytes(summary.freedBytes)}).`,
         });
       }
       setPendingConfirm(null);
@@ -412,7 +488,7 @@ export function App() {
   };
 
   const handleOpenFolder = async (
-    target: 'data' | 'backups' | 'versions' | 'isolatedProfile' | 'devRepo'
+    target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
   ) => {
     try {
       await launcherApi.openFolder(target);
@@ -439,6 +515,7 @@ export function App() {
   };
 
   const config = snapshot?.config ?? DEFAULT_CONFIG;
+  const effectivePort = snapshot?.effectivePort ?? config.port;
   const server = snapshot?.server ?? {
     running: false,
     port: null,
@@ -511,7 +588,8 @@ export function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         server={server}
-        configuredPort={config.port}
+        effectivePort={effectivePort}
+        friendMode={config.friendMode}
       />
 
       <main className="workspace-column">
@@ -527,45 +605,68 @@ export function App() {
         )}
 
         <div className="viewport-scroll">
-
           {activeTab === 'home' && (
             <HomeView
               loading={loading}
               error={loadError}
               config={config}
+              effectivePort={effectivePort}
               server={server}
               devStatus={devStatus}
               versions={snapshot?.versions ?? []}
               changelog={snapshot?.changelog ?? null}
+              lastUpdates={updates}
+              checkingUpdates={checkingUpdates}
               buildRunning={buildRunning}
               onSelectSource={handleSelectSource}
               onPickDevRepo={handlePickDevRepo}
               onBuildDev={handleBuildDev}
               onCancelBuild={handleCancelBuild}
+              onCheckUpdates={() => void handleCheckUpdates(true)}
+              onBuildBranch={handleBuildBranch}
               onStartServerOnly={handleStartServerOnly}
               onStopServer={handleStopServer}
               onGoToVersions={() => setActiveTab('versions')}
-              onRetry={loadSnapshot}
+              onGoToSettings={() => setActiveTab('settings')}
+              onOpenReleaseUrl={handleOpenReleaseUrl}
+              onRetry={() => void loadSnapshot()}
             />
           )}
 
           {activeTab === 'versions' && (
             <VersionsView
               loading={loading}
+              config={config}
               versions={snapshot?.versions ?? []}
-              activeSource={config.activeSource}
               server={server}
-              releases={releases}
-              releasesLoading={releasesLoading}
-              releasesError={releasesError}
+              storage={
+                snapshot?.storage ?? {
+                  versionsBytes: 0,
+                  gitCacheBytes: 0,
+                  versionCount: 0,
+                  unpinnedDeletableCount: 0,
+                }
+              }
+              updates={updates}
+              checkingUpdates={checkingUpdates}
+              buildRunning={buildRunning}
               downloadProgress={downloadProgress}
               importingZip={importingZip}
               onImportZip={handleImportZip}
-              onActivateVersion={(id) => handleSelectSource(`version:${id}`)}
+              onActivateVersion={(id) => void handleSelectSource(`version:${id}`)}
+              onTogglePinVersion={handleTogglePinVersion}
               onRequestDeleteVersion={(ver) =>
                 setPendingConfirm({ kind: 'version', item: ver })
               }
-              onRefreshReleases={refreshReleases}
+              onRequestCleanupUnpinned={() =>
+                setPendingConfirm({
+                  kind: 'cleanupUnpinned',
+                  count: snapshot?.storage.unpinnedDeletableCount ?? 0,
+                })
+              }
+              onCheckUpdates={(force) => void handleCheckUpdates(force)}
+              onBuildBranch={handleBuildBranch}
+              onToggleTrackBranch={handleToggleTrackBranch}
               onDownloadRelease={handleDownloadRelease}
               onOpenReleaseUrl={handleOpenReleaseUrl}
               onOpenVersionsFolder={() => handleOpenFolder('versions')}
@@ -584,13 +685,14 @@ export function App() {
                 setPendingConfirm({ kind: 'backup', item: entry })
               }
               onOpenBackupsFolder={() => handleOpenFolder('backups')}
-              onRetry={() => loadSnapshot()}
+              onRetry={() => void loadSnapshot()}
             />
           )}
 
           {activeTab === 'settings' && (
             <SettingsView
               config={config}
+              effectivePort={effectivePort}
               browsers={
                 snapshot?.browsers ?? {
                   chromePath: null,
@@ -609,6 +711,7 @@ export function App() {
               onRefreshDevStatus={() => void loadSnapshot({ silent: true })}
               onBuildDev={handleBuildDev}
               onCancelBuild={handleCancelBuild}
+              onExportDiagnostics={handleExportDiagnostics}
               onOpenFolder={handleOpenFolder}
             />
           )}
@@ -623,6 +726,7 @@ export function App() {
 
         <ActionDock
           config={config}
+          effectivePort={effectivePort}
           server={server}
           devStatus={devStatus}
           activeVersionExists={activeVersionExists}
@@ -646,19 +750,23 @@ export function App() {
         title={
           pendingConfirm?.kind === 'version'
             ? 'Smazat nainstalovanou verzi?'
-            : 'Smazat zálohu savu?'
+            : pendingConfirm?.kind === 'backup'
+              ? 'Smazat zálohu savu?'
+              : 'Vyčistit staré nepřipnuté buildy?'
         }
         description={
           pendingConfirm?.kind === 'version'
             ? `Opravdu chcete odstranit build „${pendingConfirm.item.name}“ (${pendingConfirm.item.id}) z knihovny verzí? Tato akce je nevratná.`
-            : pendingConfirm
+            : pendingConfirm?.kind === 'backup'
               ? `Opravdu chcete smazat zálohu „${pendingConfirm.item.fileName}“?`
-              : ''
+              : pendingConfirm
+                ? `Odstraní se až ${pendingConfirm.count} nepřipnutých buildů (aktivní verze ani běžící server nebudou smazány).`
+                : ''
         }
-        confirmLabel="Smazat"
+        confirmLabel={pendingConfirm?.kind === 'cleanupUnpinned' ? 'Vyčistit' : 'Smazat'}
         danger
         busy={confirmBusy}
-        onConfirm={handleConfirmDelete}
+        onConfirm={handleConfirmAction}
         onCancel={() => setPendingConfirm(null)}
       />
     </div>

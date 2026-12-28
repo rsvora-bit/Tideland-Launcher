@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
+  BenchmarkWindowSize,
   BrowserChoice,
   BrowserDetection,
   DevRepoStatus,
@@ -9,6 +10,7 @@ import type {
 
 interface SettingsViewProps {
   config: LauncherConfig;
+  effectivePort: number;
   browsers: BrowserDetection;
   devStatus: DevRepoStatus;
   buildRunning: boolean;
@@ -20,13 +22,23 @@ interface SettingsViewProps {
   onRefreshDevStatus: () => void;
   onBuildDev: () => void;
   onCancelBuild: () => void;
+  onExportDiagnostics: () => void;
   onOpenFolder: (
-    target: 'data' | 'backups' | 'versions' | 'isolatedProfile' | 'devRepo'
+    target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
   ) => void;
 }
 
+const WINDOW_SIZE_OPTIONS: Array<[BenchmarkWindowSize, string]> = [
+  ['default', 'Výchozí'],
+  ['1280x720', '1280×720'],
+  ['1600x900', '1600×900'],
+  ['1920x1080', '1920×1080'],
+  ['maximized', 'Maximalizované'],
+];
+
 export function SettingsView({
   config,
+  effectivePort,
   browsers,
   devStatus,
   buildRunning,
@@ -38,6 +50,7 @@ export function SettingsView({
   onRefreshDevStatus,
   onBuildDev,
   onCancelBuild,
+  onExportDiagnostics,
   onOpenFolder,
 }: SettingsViewProps) {
   const [portInput, setPortInput] = useState(String(config.port));
@@ -60,8 +73,9 @@ export function SettingsView({
 
   const handleApplyPort = async () => {
     const num = Number(portInput.trim());
-    if (!Number.isInteger(num) || num < 1024 || num > 65535) {
-      setPortError('Port musí být celé číslo od 1024 do 65535.');
+    const maxAllowed = config.perChannelPort ? 65534 : 65535;
+    if (!Number.isInteger(num) || num < 1024 || num > maxAllowed) {
+      setPortError(`Port musí být celé číslo od 1024 do ${maxAllowed}.`);
       return;
     }
     setPortError(null);
@@ -74,15 +88,41 @@ export function SettingsView({
         <div>
           <h1 className="view-title">Nastavení</h1>
           <p className="view-subtitle">
-            Konfigurace HTTP serveru, systémového prohlížeče, profilů a lokálního dev repozitáře.
+            Konfigurace serveru, prohlížeče, benchmark voleb, sledování větví a diagnostiky.
           </p>
         </div>
-        <div className="inline-group">
+        <div className="inline-group" style={{ flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-sea" onClick={onExportDiagnostics}>
+            Export diagnostiky
+          </button>
           <button type="button" className="btn" onClick={() => onOpenFolder('data')}>
             Otevřít datovou složku launcheru
           </button>
         </div>
       </div>
+
+      <section className="glass-card">
+        <div className="card-header-row">
+          <h2 className="card-title">Režim použití</h2>
+        </div>
+
+        <div className="toggle-row">
+          <div>
+            <div className="field-label">Režim pro kamaráda (zjednodušené rozhraní)</div>
+            <div className="field-hint">
+              Skryje vývojářské nástroje (lokální dev repozitář, benchmark přepínače a dev/*
+              větve) a ponechá přehledné spouštění stabilní verze, aktualizace a zálohy savů.
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            aria-label="Režim pro kamaráda"
+            className="toggle-checkbox"
+            checked={config.friendMode}
+            onChange={(e) => commitConfig({ friendMode: e.target.checked })}
+          />
+        </div>
+      </section>
 
       <div className="two-col-grid">
         <section className="glass-card">
@@ -92,7 +132,7 @@ export function SettingsView({
 
           <div className="field-row">
             <label className="field-label" htmlFor="port-input">
-              Port serveru na 127.0.0.1 (výchozí 4173)
+              Základní port na 127.0.0.1 (výchozí 4173, aktivní nyní :{effectivePort})
             </label>
             <div className="inline-group">
               <input
@@ -122,7 +162,29 @@ export function SettingsView({
             </span>
           </div>
 
-          <div className="toggle-row" style={{ marginTop: '14px' }}>
+          {!config.friendMode && (
+            <div className="toggle-row" style={{ marginTop: '12px' }}>
+              <div>
+                <div className="field-label">
+                  Oddělený port kanálů (<code>main</code> na :{config.port}, <code>dev</code> na :
+                  {Math.min(65535, config.port + 1)})
+                </div>
+                <div className="field-hint">
+                  Zabraňuje nechtěnému sdílení nekompatibilních savů mezi stabilní verzí (v0.20) a
+                  vývojovými větvemi (v0.21+).
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                aria-label="Oddělený port kanálů"
+                className="toggle-checkbox"
+                checked={config.perChannelPort}
+                onChange={(e) => commitConfig({ perChannelPort: e.target.checked })}
+              />
+            </div>
+          )}
+
+          <div className="toggle-row" style={{ marginTop: '12px' }}>
             <div>
               <div className="field-label">Ukončit server při zavření launcheru</div>
               <div className="field-hint">
@@ -228,109 +290,173 @@ export function SettingsView({
         </section>
       </div>
 
-      <section className="glass-card">
-        <div className="card-header-row">
-          <h2 className="card-title">Benchmark &amp; výkonnostní testy</h2>
-          <span className="badge badge-warn">Testovací volba</span>
-        </div>
-
-        <div className="toggle-row">
-          <div>
-            <div className="field-label">
-              Bez limitu FPS pro benchmark (<code>--disable-frame-rate-limit</code>)
+      {!config.friendMode && (
+        <>
+          <section className="glass-card">
+            <div className="card-header-row">
+              <h2 className="card-title">Benchmark &amp; výkonnostní testy</h2>
+              <span className="badge badge-warn">Testovací volby</span>
             </div>
-            <div className="field-hint">
-              Testovací volba pro GPU benchmarky. Pozor: pokud už běží jiná instance Chromu bez
-              odděleného profilu, Chrome může tento přepínač ignorovat.
+
+            <div className="item-list">
+              <div className="toggle-row">
+                <div>
+                  <div className="field-label">
+                    Bez limitu FPS pro benchmark (<code>--disable-frame-rate-limit</code>)
+                  </div>
+                  <div className="field-hint">
+                    Pozor: pokud už běží jiná instance Chromu bez odděleného profilu, Chrome může
+                    tento přepínač ignorovat.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Bez limitu FPS pro benchmark"
+                  className="toggle-checkbox"
+                  checked={config.benchmarkUnboundedFps}
+                  onChange={(e) => commitConfig({ benchmarkUnboundedFps: e.target.checked })}
+                />
+              </div>
+
+              <div className="toggle-row">
+                <div>
+                  <div className="field-label">
+                    Vypnout GPU VSync (<code>--disable-gpu-vsync</code>)
+                  </div>
+                  <div className="field-hint">
+                    Samostatný testovací přepínač pro měření bez synchronizace snímků (stejné
+                    omezení jedné instance Chromu bez odděleného profilu).
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Vypnout GPU VSync"
+                  className="toggle-checkbox"
+                  checked={config.benchmarkDisableVsync}
+                  onChange={(e) => commitConfig({ benchmarkDisableVsync: e.target.checked })}
+                />
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">Velikost okna pro benchmark</span>
+                <div className="segmented" role="group" aria-label="Velikost okna benchmarku">
+                  {WINDOW_SIZE_OPTIONS.map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={config.benchmarkWindowSize === val ? 'active' : ''}
+                      onClick={() => commitConfig({ benchmarkWindowSize: val })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
-          <input
-            type="checkbox"
-            aria-label="Bez limitu FPS pro benchmark"
-            className="toggle-checkbox"
-            checked={config.benchmarkUnboundedFps}
-            onChange={(e) => commitConfig({ benchmarkUnboundedFps: e.target.checked })}
-          />
-        </div>
-      </section>
+          </section>
 
-      <section className="glass-card">
-        <div className="card-header-row">
-          <h2 className="card-title">Dev repozitář hry Tideland</h2>
-          <div className="inline-group">
-            <button type="button" className="btn" onClick={onRefreshDevStatus}>
-              Obnovit stav
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={!devStatus.valid}
-              onClick={() => onOpenFolder('devRepo')}
-            >
-              Otevřít složku repa
-            </button>
-          </div>
-        </div>
+          <section className="glass-card">
+            <div className="card-header-row">
+              <h2 className="card-title">Sledování větví &amp; Dev repozitář Tideland</h2>
+              <div className="inline-group">
+                <button type="button" className="btn" onClick={onRefreshDevStatus}>
+                  Obnovit stav
+                </button>
+                <button type="button" className="btn" onClick={() => onOpenFolder('gitCache')}>
+                  Otevřít git-cache
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!devStatus.valid}
+                  onClick={() => onOpenFolder('devRepo')}
+                >
+                  Otevřít složku repa
+                </button>
+              </div>
+            </div>
 
-        <div className="field-row">
-          <label className="field-label" htmlFor="dev-repo-path-input">
-            Cesta ke složce s repozitářem Tideland (pouze ke čtení + explicitní{' '}
-            <code>npm run build</code>)
-          </label>
-          <div className="inline-group">
-            <input
-              id="dev-repo-path-input"
-              type="text"
-              readOnly
-              className="input input-mono"
-              value={config.devRepoPath ?? ''}
-              placeholder="Zatím nevybrána žádná složka…"
-            />
-            <button type="button" className="btn btn-sea" onClick={onPickDevRepo}>
-              Vybrat složku…
-            </button>
-            {buildRunning ? (
-              <button type="button" className="btn btn-danger" onClick={onCancelBuild}>
-                Zrušit build
+            <div className="toggle-row" style={{ marginBottom: '12px' }}>
+              <div>
+                <div className="field-label">Automaticky sledovat nejnovější větev dev/*</div>
+                <div className="field-hint">
+                  Aktuálně sledované větve:{' '}
+                  <code>{config.trackedBranches.join(', ') || 'main'}</code>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                aria-label="Automaticky sledovat nejnovější dev větev"
+                className="toggle-checkbox"
+                checked={config.autoTrackLatestDev}
+                onChange={(e) => commitConfig({ autoTrackLatestDev: e.target.checked })}
+              />
+            </div>
+
+            <div className="field-row">
+              <label className="field-label" htmlFor="dev-repo-path-input">
+                Cesta k lokální složce s repozitářem Tideland (pouze ke čtení + explicitní{' '}
+                <code>npm run build</code>)
+              </label>
+              <div className="inline-group">
+                <input
+                  id="dev-repo-path-input"
+                  type="text"
+                  readOnly
+                  className="input input-mono"
+                  value={config.devRepoPath ?? ''}
+                  placeholder="Zatím nevybrána žádná složka…"
+                />
+                <button type="button" className="btn btn-sea" onClick={onPickDevRepo}>
+                  Vybrat složku…
+                </button>
+                {buildRunning ? (
+                  <button type="button" className="btn btn-danger" onClick={onCancelBuild}>
+                    Zrušit build
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={!devStatus.valid}
+                    onClick={onBuildDev}
+                  >
+                    Sestavit
+                  </button>
+                )}
+              </div>
+              {devStatus.valid ? (
+                <span className="field-hint">
+                  Větev: <code>{devStatus.gitBranch ?? '—'}</code> · Commit:{' '}
+                  <code>{devStatus.gitCommit ?? '—'}</code> ·{' '}
+                  {devStatus.distReady
+                    ? `dist/ připraveno (${devStatus.distModifiedAt ?? ''})`
+                    : 'dist/ zatím neexistuje'}
+                </span>
+              ) : devStatus.validationError ? (
+                <span style={{ color: 'var(--error)', fontSize: '12px' }}>
+                  {devStatus.validationError}
+                </span>
+              ) : null}
+            </div>
+
+            <div className="inline-group" style={{ marginTop: '14px', flexWrap: 'wrap' }}>
+              <button type="button" className="btn" onClick={() => onOpenFolder('isolatedProfile')}>
+                Otevřít oddělený profil
               </button>
-            ) : (
-              <button
-                type="button"
-                className="btn"
-                disabled={!devStatus.valid}
-                onClick={onBuildDev}
+              <button type="button" className="btn" onClick={() => onOpenFolder('backups')}>
+                Otevřít složku záloh
+              </button>
+              <span
+                className="field-hint"
+                style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}
               >
-                Sestavit
-              </button>
-            )}
-          </div>
-          {devStatus.valid ? (
-            <span className="field-hint">
-              Větev: <code>{devStatus.gitBranch ?? '—'}</code> · Commit:{' '}
-              <code>{devStatus.gitCommit ?? '—'}</code> ·{' '}
-              {devStatus.distReady
-                ? `dist/ připraveno (${devStatus.distModifiedAt ?? ''})`
-                : 'dist/ zatím neexistuje'}
-            </span>
-          ) : devStatus.validationError ? (
-            <span style={{ color: 'var(--error)', fontSize: '12px' }}>
-              {devStatus.validationError}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="inline-group" style={{ marginTop: '14px', flexWrap: 'wrap' }}>
-          <button type="button" className="btn" onClick={() => onOpenFolder('isolatedProfile')}>
-            Otevřít oddělený profil
-          </button>
-          <button type="button" className="btn" onClick={() => onOpenFolder('backups')}>
-            Otevřít složku záloh
-          </button>
-          <span className="field-hint" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
-            Data: {dataDir} · Profil: {isolatedProfileDir}
-          </span>
-        </div>
-      </section>
+                Data: {dataDir} · Profil: {isolatedProfileDir}
+              </span>
+            </div>
+          </section>
+        </>
+      )}
     </>
   );
 }

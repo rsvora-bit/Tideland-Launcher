@@ -4,7 +4,7 @@ import type {
   AppError,
   BrowserLaunchResult,
   BuildStatusEvent,
-  ChangelogPreview,
+  CleanupSummary,
   DevRepoStatus,
   DownloadProgressEvent,
   GithubReleaseInfo,
@@ -12,8 +12,11 @@ import type {
   LauncherConfig,
   LauncherSnapshot,
   LogEntry,
+  RemoteBranchInfo,
   SaveBackupEntry,
   ServerStatus,
+  StructuredChangelog,
+  UpdateCheckResult,
 } from '../types';
 
 export function normalizeAppError(err: unknown): AppError {
@@ -58,12 +61,22 @@ export const launcherApi = {
   refreshDevStatus: () => invoke<DevRepoStatus>('refresh_dev_status'),
   triggerDevBuild: () => invoke<void>('trigger_dev_build'),
   cancelBuild: () => invoke<void>('cancel_build'),
+  listRemoteBranches: () =>
+    invoke<RemoteBranchInfo[]>('list_remote_branches_cmd'),
+  checkUpdates: (force: boolean) =>
+    invoke<UpdateCheckResult>('check_updates_cmd', { force }),
+  buildBranchSnapshot: (branch: string) =>
+    invoke<void>('build_branch_snapshot_cmd', { branch }),
   startServerOnly: () => invoke<ServerStatus>('start_server_only'),
   stopServer: () => invoke<ServerStatus>('stop_server'),
   launchGame: () => invoke<BrowserLaunchResult>('launch_game'),
   listVersions: () => invoke<InstalledVersion[]>('list_versions_cmd'),
   importZipVersion: (zipPath: string, customName: string | null) =>
     invoke<InstalledVersion>('import_zip_version', { zipPath, customName }),
+  setVersionPinned: (id: string, pinned: boolean) =>
+    invoke<InstalledVersion>('set_version_pinned_cmd', { id, pinned }),
+  cleanupUnpinnedVersions: () =>
+    invoke<CleanupSummary>('cleanup_unpinned_versions_cmd'),
   fetchGithubReleases: () =>
     invoke<GithubReleaseInfo[]>('fetch_github_releases_cmd'),
   downloadGithubRelease: (params: {
@@ -71,6 +84,7 @@ export const launcherApi = {
     releaseName: string;
     assetName: string;
     downloadUrl: string;
+    releaseNotes: string | null;
   }) => invoke<InstalledVersion>('download_github_release_cmd', params),
   deleteVersion: (id: string) => invoke<void>('delete_version_cmd', { id }),
   listBackups: () => invoke<SaveBackupEntry[]>('list_backups_cmd'),
@@ -79,15 +93,17 @@ export const launcherApi = {
   exportBackup: (id: string, destPath: string) =>
     invoke<void>('export_backup_cmd', { id, destPath }),
   deleteBackup: (id: string) => invoke<void>('delete_backup_cmd', { id }),
+  exportDiagnostics: (destPath: string) =>
+    invoke<void>('export_diagnostics_cmd', { destPath }),
   openFolder: (
-    target: 'data' | 'backups' | 'versions' | 'isolatedProfile' | 'devRepo'
+    target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
   ) => invoke<void>('open_folder', { target }),
   openReleaseUrl: (url: string) => invoke<void>('open_release_url', { url }),
   getHeroBackdrop: () => invoke<string | null>('get_hero_backdrop'),
   getLogs: () => invoke<LogEntry[]>('get_logs'),
   clearLogs: () => invoke<void>('clear_logs'),
   parseReleaseNotes: (tag: string, body: string) =>
-    invoke<ChangelogPreview>('parse_release_notes', { tag, body }),
+    invoke<StructuredChangelog>('parse_release_notes', { tag, body }),
 
   onLog: (cb: (entry: LogEntry) => void): Promise<UnlistenFn> =>
     listen<LogEntry>('launcher-log', (e) => cb(e.payload)),

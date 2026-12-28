@@ -6,6 +6,12 @@ export interface AppError {
 
 export type BrowserChoice = 'auto' | 'chrome' | 'edge' | 'custom';
 export type ProfileMode = 'system' | 'isolated';
+export type BenchmarkWindowSize =
+  | 'default'
+  | '1280x720'
+  | '1600x900'
+  | '1920x1080'
+  | 'maximized';
 export type TabId = 'home' | 'versions' | 'backups' | 'settings';
 
 export interface LauncherConfig {
@@ -16,7 +22,13 @@ export interface LauncherConfig {
   customBrowserPath: string | null;
   profileMode: ProfileMode;
   benchmarkUnboundedFps: boolean;
+  benchmarkDisableVsync: boolean;
+  benchmarkWindowSize: BenchmarkWindowSize;
   autoStopServerOnExit: boolean;
+  trackedBranches: string[];
+  autoTrackLatestDev: boolean;
+  perChannelPort: boolean;
+  friendMode: boolean;
 }
 
 export interface ServerStatus {
@@ -48,12 +60,18 @@ export interface InstalledVersion {
   id: string;
   name: string;
   version: string;
-  source: 'zip' | 'github';
+  source: 'zip' | 'github' | 'branch';
   installedAt: string;
   sizeBytes: number;
   distPath: string;
   releaseTag: string | null;
   assetName: string | null;
+  branch: string | null;
+  commitSha: string | null;
+  commitMessage: string | null;
+  pinned: boolean;
+  releaseNotes: string | null;
+  changelogSnapshot: string | null;
 }
 
 export interface GithubReleaseAssetInfo {
@@ -72,6 +90,66 @@ export interface GithubReleaseInfo {
   zipAsset: GithubReleaseAssetInfo | null;
   statusNote: string;
   installedVersionId: string | null;
+}
+
+export interface RemoteBranchInfo {
+  name: string;
+  commitSha: string;
+  shortSha: string;
+  isMain: boolean;
+}
+
+export interface BranchCommitSummary {
+  shortSha: string;
+  message: string;
+}
+
+export interface CiCheckStatus {
+  state: 'success' | 'failure' | 'pending' | 'neutral' | string;
+  summary: string;
+}
+
+export interface BranchUpdateInfo {
+  branch: string;
+  remoteSha: string;
+  remoteShortSha: string;
+  installedVersionId: string | null;
+  installedSha: string | null;
+  installedShortSha: string | null;
+  updateAvailable: boolean;
+  notInstalledYet: boolean;
+  commitsAhead: number | null;
+  newCommits: BranchCommitSummary[];
+  ciStatus: CiCheckStatus | null;
+}
+
+export interface LauncherUpdateInfo {
+  latestTag: string;
+  htmlUrl: string;
+  updateAvailable: boolean;
+}
+
+export interface UpdateCheckResult {
+  checkedAt: string;
+  gitAvailable: boolean;
+  gitError: string | null;
+  remoteBranches: RemoteBranchInfo[];
+  branchUpdates: BranchUpdateInfo[];
+  releases: GithubReleaseInfo[];
+  releasesError: string | null;
+  launcherUpdate: LauncherUpdateInfo | null;
+}
+
+export interface CleanupSummary {
+  deletedCount: number;
+  freedBytes: number;
+}
+
+export interface StorageUsageStats {
+  versionsBytes: number;
+  gitCacheBytes: number;
+  versionCount: number;
+  unpinnedDeletableCount: number;
 }
 
 export interface SaveBackupMetadata {
@@ -99,15 +177,28 @@ export interface BrowserDetection {
   stageNote: string | null;
 }
 
-export interface ChangelogEntry {
-  kind: 'subheading' | 'bullet' | 'text';
-  text: string;
+export type ChangelogCategory = 'added' | 'fixed' | 'changed' | 'perf' | 'other';
+
+export type InlineToken =
+  | { kind: 'text'; text: string }
+  | { kind: 'bold'; text: string }
+  | { kind: 'code'; text: string }
+  | { kind: 'link'; text: string; url: string };
+
+export interface ChangelogItem {
+  category: ChangelogCategory;
+  tokens: InlineToken[];
 }
 
-export interface ChangelogPreview {
+export interface ChangelogSection {
+  title: string;
+  date: string | null;
+  items: ChangelogItem[];
+}
+
+export interface StructuredChangelog {
   sourceLabel: string;
-  sectionTitle: string;
-  entries: ChangelogEntry[];
+  sections: ChangelogSection[];
   truncated: boolean;
 }
 
@@ -141,19 +232,24 @@ export interface BrowserLaunchResult {
   url: string;
   profileMode: ProfileMode;
   benchmarkUnboundedFps: boolean;
+  benchmarkDisableVsync: boolean;
+  benchmarkWindowSize: BenchmarkWindowSize;
   pid: number;
 }
 
 export interface LauncherSnapshot {
   config: LauncherConfig;
+  effectivePort: number;
   server: ServerStatus;
   devStatus: DevRepoStatus;
   versions: InstalledVersion[];
   backups: SaveBackupEntry[];
   browsers: BrowserDetection;
-  changelog: ChangelogPreview | null;
+  changelog: StructuredChangelog | null;
   buildRunning: boolean;
   dataDir: string;
   isolatedProfileDir: string;
+  storage: StorageUsageStats;
+  lastUpdates: UpdateCheckResult | null;
   configWarning: string | null;
 }

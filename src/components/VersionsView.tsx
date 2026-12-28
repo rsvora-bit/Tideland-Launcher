@@ -1,27 +1,36 @@
 import { useState } from 'react';
 import { formatBytes, launcherApi } from '../api/launcher';
 import type {
-  ChangelogPreview,
   DownloadProgressEvent,
   GithubReleaseInfo,
   InstalledVersion,
+  LauncherConfig,
   ServerStatus,
+  StorageUsageStats,
+  StructuredChangelog,
+  UpdateCheckResult,
 } from '../types';
+import { ChangelogPanel } from './ChangelogPanel';
 
 interface VersionsViewProps {
   loading: boolean;
+  config: LauncherConfig;
   versions: InstalledVersion[];
-  activeSource: string;
   server: ServerStatus;
-  releases: GithubReleaseInfo[];
-  releasesLoading: boolean;
-  releasesError: string | null;
+  storage: StorageUsageStats;
+  updates: UpdateCheckResult | null;
+  checkingUpdates: boolean;
+  buildRunning: boolean;
   downloadProgress: DownloadProgressEvent | null;
   importingZip: boolean;
   onImportZip: () => void;
   onActivateVersion: (id: string) => void;
+  onTogglePinVersion: (id: string, pinned: boolean) => void;
   onRequestDeleteVersion: (ver: InstalledVersion) => void;
-  onRefreshReleases: () => void;
+  onRequestCleanupUnpinned: () => void;
+  onCheckUpdates: (force: boolean) => void;
+  onBuildBranch: (branch: string) => void;
+  onToggleTrackBranch: (branch: string) => void;
   onDownloadRelease: (release: GithubReleaseInfo) => void;
   onOpenReleaseUrl: (url: string) => void;
   onOpenVersionsFolder: () => void;
@@ -29,24 +38,29 @@ interface VersionsViewProps {
 
 export function VersionsView({
   loading,
+  config,
   versions,
-  activeSource,
   server,
-  releases,
-  releasesLoading,
-  releasesError,
+  storage,
+  updates,
+  checkingUpdates,
+  buildRunning,
   downloadProgress,
   importingZip,
   onImportZip,
   onActivateVersion,
+  onTogglePinVersion,
   onRequestDeleteVersion,
-  onRefreshReleases,
+  onRequestCleanupUnpinned,
+  onCheckUpdates,
+  onBuildBranch,
+  onToggleTrackBranch,
   onDownloadRelease,
   onOpenReleaseUrl,
   onOpenVersionsFolder,
 }: VersionsViewProps) {
   const [openNotesTag, setOpenNotesTag] = useState<string | null>(null);
-  const [parsedNotes, setParsedNotes] = useState<Record<string, ChangelogPreview>>({});
+  const [parsedNotes, setParsedNotes] = useState<Record<string, StructuredChangelog>>({});
 
   const toggleNotes = async (rel: GithubReleaseInfo) => {
     if (openNotesTag === rel.tagName) {
@@ -59,22 +73,39 @@ export function VersionsView({
         const preview = await launcherApi.parseReleaseNotes(rel.tagName, rel.body);
         setParsedNotes((prev) => ({ ...prev, [rel.tagName]: preview }));
       } catch {
-        // Keep drawer closed or fallback gracefully if notes parsing fails.
+        // Ignore parse failure gracefully.
       }
     }
   };
+
+  const releases = updates?.releases ?? [];
+  const remoteBranches = updates?.remoteBranches ?? [];
+  const branchUpdates = updates?.branchUpdates ?? [];
+
+  const visibleBranches = config.friendMode
+    ? remoteBranches.filter((b) => b.isMain)
+    : remoteBranches;
 
   return (
     <>
       <div className="view-header">
         <div>
-          <h1 className="view-title">Knihovna verzí</h1>
+          <h1 className="view-title">Knihovna verzí &amp; větví</h1>
           <p className="view-subtitle">
-            Import lokálních <code>.zip</code> buildů i přehled vydání z{' '}
-            <code>rsvora-bit/Tideland</code>.
+            {config.friendMode
+              ? 'Oficiální verze z GitHub Releases, sestavení větve main a lokální .zip buildy.'
+              : 'Interní git-cache pro větve main / dev/*, import .zip buildů i GitHub Releases.'}
           </p>
         </div>
-        <div className="inline-group">
+        <div className="inline-group" style={{ flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn"
+            disabled={checkingUpdates}
+            onClick={() => onCheckUpdates(true)}
+          >
+            {checkingUpdates ? 'Kontroluji…' : 'Zkontrolovat aktualizace'}
+          </button>
           <button type="button" className="btn" onClick={onOpenVersionsFolder}>
             Otevřít složku verzí
           </button>
@@ -91,7 +122,141 @@ export function VersionsView({
 
       <section className="glass-card">
         <div className="card-header-row">
-          <h2 className="card-title">Nainstalované buildy ({versions.length})</h2>
+          <div>
+            <h2 className="card-title">
+              Větve repozitáře ({visibleBranches.length})
+            </h2>
+            <span className="field-hint">
+              Buildy probíhají izolovaně v interní složce <code>git-cache</code> — nikdy nemění
+              tvůj lokální pracovní repozitář.
+            </span>
+          </div>
+          {updates && (
+            <span className="badge">Naposledy ověřeno: {updates.checkedAt}</span>
+          )}
+        </div>
+
+        {checkingUpdates && !updates ? (
+          <div className="loading-state">
+            <strong>Načítám větve a stav aktualizací…</strong>
+          </div>
+        ) : updates && !updates.gitAvailable ? (
+          <div className="banner banner-warn">
+            <span>
+              {updates.gitError ??
+                'Git není v systému nainstalován. Použij import .zip nebo GitHub Releases.'}
+            </span>
+          </div>
+        ) : updates?.gitError ? (
+          <div className="banner banner-error">
+            <span>{updates.gitError}</span>
+            <button type="button" className="btn" onClick={() => onCheckUpdates(true)}>
+              Zkusit znovu
+            </button>
+          </div>
+        ) : visibleBranches.length === 0 ? (
+          <div className="empty-state">
+            <strong>Větve ještě nebyly načteny</strong>
+            <span>Klikněte na „Zkontrolovat aktualizace“ pro načtení větví z GitHubu.</span>
+          </div>
+        ) : (
+          <div className="item-list">
+            {visibleBranches.map((branch) => {
+              const info = branchUpdates.find((b) => b.branch === branch.name);
+              const isTracked = config.trackedBranches.includes(branch.name);
+
+              return (
+                <div key={branch.name} className="list-row">
+                  <div className="list-row-main">
+                    <div className="list-row-title">
+                      <span>{branch.name}</span>
+                      <code className="inline-code-chip">{branch.shortSha}</code>
+                      {branch.isMain && <span className="badge badge-sea">Stabilní</span>}
+                      {info?.updateAvailable && (
+                        <span className="badge badge-warn">
+                          {info.notInstalledYet
+                            ? 'Zatím nesestaveno'
+                            : info.commitsAhead !== null
+                              ? `+${info.commitsAhead} nových commitů`
+                              : 'Novější commit'}
+                        </span>
+                      )}
+                      {info && !info.updateAvailable && (
+                        <span className="badge badge-success">Aktuální</span>
+                      )}
+                      {info?.ciStatus && (
+                        <span
+                          className={`badge ${
+                            info.ciStatus.state === 'success'
+                              ? 'badge-success'
+                              : info.ciStatus.state === 'failure'
+                                ? 'badge-error'
+                                : 'badge-warn'
+                          }`}
+                        >
+                          {info.ciStatus.summary}
+                        </span>
+                      )}
+                    </div>
+                    <div className="list-row-sub">
+                      <span>
+                        Nainstalovaný commit:{' '}
+                        {info?.installedShortSha ?? 'žádný'}
+                      </span>
+                      {info && info.newCommits.length > 0 && (
+                        <span>
+                          Poslední změna: {info.newCommits[0]?.message ?? ''}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="list-row-actions">
+                    {!config.friendMode && (
+                      <button
+                        type="button"
+                        className={`btn ${isTracked ? 'btn-sea' : ''}`}
+                        onClick={() => onToggleTrackBranch(branch.name)}
+                      >
+                        {isTracked ? 'Sledováno' : 'Sledovat'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sea"
+                      disabled={buildRunning}
+                      onClick={() => onBuildBranch(branch.name)}
+                    >
+                      {buildRunning
+                        ? 'Probíhá build…'
+                        : info?.installedVersionId
+                          ? 'Sestavit aktualizaci'
+                          : 'Sestavit větev'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="glass-card">
+        <div className="card-header-row">
+          <div>
+            <h2 className="card-title">Nainstalované buildy ({versions.length})</h2>
+            <span className="field-hint">
+              Disk: <code>versions/</code> {formatBytes(storage.versionsBytes)} ·{' '}
+              <code>git-cache/</code> {formatBytes(storage.gitCacheBytes)}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={storage.unpinnedDeletableCount === 0}
+            onClick={onRequestCleanupUnpinned}
+          >
+            Vyčistit staré nepřipnuté buildy ({storage.unpinnedDeletableCount})
+          </button>
         </div>
 
         {loading ? (
@@ -100,16 +265,15 @@ export function VersionsView({
           </div>
         ) : versions.length === 0 ? (
           <div className="empty-state">
-            <strong>Zatím nemáte naimportovaný žádný build</strong>
+            <strong>Zatím nemáte nainstalovaný žádný build</strong>
             <span>
-              Klikněte na „+ Importovat .zip build“ a vyberte archiv s <code>index.html</code> v
-              kořeni nebo ve složce <code>dist/</code>.
+              Klikněte na „Sestavit větev“ výše nebo na „+ Importovat .zip build“.
             </span>
           </div>
         ) : (
           <div className="item-list">
             {versions.map((ver) => {
-              const isActive = activeSource === `version:${ver.id}`;
+              const isActive = config.activeSource === `version:${ver.id}`;
               const isServedNow =
                 server.running && server.sourceId === `version:${ver.id}`;
               return (
@@ -119,8 +283,16 @@ export function VersionsView({
                       <span>{ver.name}</span>
                       <span className="badge">{ver.version}</span>
                       <span className="badge">
-                        {ver.source === 'github' ? 'GitHub' : 'ZIP'}
+                        {ver.source === 'branch'
+                          ? `Větev: ${ver.branch ?? ''}`
+                          : ver.source === 'github'
+                            ? 'GitHub'
+                            : 'ZIP'}
                       </span>
+                      {ver.commitSha && (
+                        <code className="inline-code-chip">{ver.commitSha.slice(0, 7)}</code>
+                      )}
+                      {ver.pinned && <span className="badge badge-warn">Připnuto</span>}
                       {isActive && <span className="badge badge-sea">Aktivní</span>}
                       {isServedNow && <span className="badge badge-success">Běží na serveru</span>}
                     </div>
@@ -128,9 +300,19 @@ export function VersionsView({
                       <span>ID: {ver.id}</span>
                       <span>Velikost: {formatBytes(ver.sizeBytes)}</span>
                       <span>Nainstalováno: {ver.installedAt}</span>
+                      {ver.commitMessage && (
+                        <span title={ver.commitMessage}>Commit: {ver.commitMessage}</span>
+                      )}
                     </div>
                   </div>
                   <div className="list-row-actions">
+                    <button
+                      type="button"
+                      className={`btn ${ver.pinned ? 'btn-sea' : ''}`}
+                      onClick={() => onTogglePinVersion(ver.id, !ver.pinned)}
+                    >
+                      {ver.pinned ? 'Odepnout' : 'Připnout'}
+                    </button>
                     <button
                       type="button"
                       className={`btn ${isActive ? '' : 'btn-sea'}`}
@@ -171,28 +353,28 @@ export function VersionsView({
           <button
             type="button"
             className="btn"
-            disabled={releasesLoading}
-            onClick={onRefreshReleases}
+            disabled={checkingUpdates}
+            onClick={() => onCheckUpdates(true)}
           >
-            {releasesLoading ? 'Načítám…' : 'Obnovit seznam'}
+            {checkingUpdates ? 'Načítám…' : 'Obnovit seznam'}
           </button>
         </div>
 
-        {releasesLoading && releases.length === 0 ? (
+        {checkingUpdates && releases.length === 0 ? (
           <div className="loading-state">
             <strong>Načítám vydání z GitHub Releases…</strong>
           </div>
-        ) : releasesError ? (
+        ) : updates?.releasesError && releases.length === 0 ? (
           <div className="banner banner-error">
-            <span>{releasesError}</span>
-            <button type="button" className="btn" onClick={onRefreshReleases}>
+            <span>{updates.releasesError}</span>
+            <button type="button" className="btn" onClick={() => onCheckUpdates(true)}>
               Zkusit znovu
             </button>
           </div>
         ) : releases.length === 0 ? (
           <div className="empty-state">
             <strong>Na GitHubu zatím nejsou žádná vydání</strong>
-            <span>Jakmile vyjde release na rsvora-bit/Tideland, zobrazí se zde.</span>
+            <span>Klikněte na „Obnovit seznam“ pro stažení vydání z GitHubu.</span>
           </div>
         ) : (
           <div className="item-list">
@@ -203,9 +385,9 @@ export function VersionsView({
                 downloadProgress.phase !== 'done';
               const isInstalledActive =
                 rel.installedVersionId !== null &&
-                activeSource === `version:${rel.installedVersionId}`;
+                config.activeSource === `version:${rel.installedVersionId}`;
               const notesOpen = openNotesTag === rel.tagName;
-              const notesPreview = parsedNotes[rel.tagName];
+              const notesPreview = parsedNotes[rel.tagName] ?? null;
 
               return (
                 <div
@@ -292,31 +474,12 @@ export function VersionsView({
                         borderTop: '1px solid var(--border-glass)',
                       }}
                     >
-                      {!notesPreview ? (
-                        <span className="field-hint">Načítám poznámky k vydání…</span>
-                      ) : notesPreview.entries.length === 0 ? (
-                        <span className="field-hint">
-                          Release neobsahuje žádné textové poznámky.
-                        </span>
-                      ) : (
-                        <div className="changelog-list">
-                          {notesPreview.entries.map((entry, idx) =>
-                            entry.kind === 'subheading' ? (
-                              <div key={idx} className="changelog-sub">
-                                {entry.text}
-                              </div>
-                            ) : entry.kind === 'bullet' ? (
-                              <div key={idx} className="changelog-bullet">
-                                {entry.text}
-                              </div>
-                            ) : (
-                              <div key={idx} className="changelog-text">
-                                {entry.text}
-                              </div>
-                            )
-                          )}
-                        </div>
-                      )}
+                      <ChangelogPanel
+                        changelog={null}
+                        releaseNotes={notesPreview}
+                        compact={false}
+                        onOpenReleaseUrl={onOpenReleaseUrl}
+                      />
                     </div>
                   )}
                 </div>

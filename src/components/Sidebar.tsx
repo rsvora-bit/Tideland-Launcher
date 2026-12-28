@@ -4,7 +4,8 @@ interface SidebarProps {
   activeTab: TabId;
   onSelectTab: (tab: TabId) => void;
   server: ServerStatus;
-  configuredPort: number;
+  effectivePort: number;
+  friendMode: boolean;
 }
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: 'home' | 'versions' | 'backups' | 'settings' }> = [
@@ -47,7 +48,13 @@ function NavIcon({ kind }: { kind: 'home' | 'versions' | 'backups' | 'settings' 
   }
 }
 
-export function Sidebar({ activeTab, onSelectTab, server, configuredPort }: SidebarProps) {
+export function Sidebar({
+  activeTab,
+  onSelectTab,
+  server,
+  effectivePort,
+  friendMode,
+}: SidebarProps) {
   return (
     <aside className="sidebar" aria-label="Hlavní navigace">
       <div className="brand-header">
@@ -60,9 +67,17 @@ export function Sidebar({ activeTab, onSelectTab, server, configuredPort }: Side
         </div>
         <div className="brand-text">
           <span className="brand-wordmark">TIDELAND</span>
-          <span className="brand-badge">LAUNCHER v0.1.1</span>
+          <span className="brand-badge">LAUNCHER v0.2.0</span>
         </div>
       </div>
+
+      {friendMode && (
+        <div style={{ marginTop: '10px', padding: '0 4px' }}>
+          <span className="badge badge-sea" style={{ width: '100%', justifyContent: 'center' }}>
+            Režim pro kamaráda
+          </span>
+        </div>
+      )}
 
       <nav className="sidebar-nav">
         {NAV_ITEMS.map((item) => (
@@ -83,8 +98,8 @@ export function Sidebar({ activeTab, onSelectTab, server, configuredPort }: Side
           <span className={`status-dot ${server.running ? 'online' : 'offline'}`} />
           <span>{server.running ? 'Server běží' : 'Server zastaven'}</span>
         </div>
-        <div className="server-meta-line" title={server.url ?? `http://127.0.0.1:${configuredPort}/`}>
-          {server.running ? `127.0.0.1:${server.port}` : `Cílový port :${configuredPort}`}
+        <div className="server-meta-line" title={server.url ?? `http://127.0.0.1:${effectivePort}/`}>
+          {server.running ? `127.0.0.1:${server.port}` : `Cílový port :${effectivePort}`}
         </div>
         {server.running && server.sourceLabel && (
           <div className="server-meta-line" title={server.sourceLabel}>
