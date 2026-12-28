@@ -12,7 +12,7 @@ export type BenchmarkWindowSize =
   | '1600x900'
   | '1920x1080'
   | 'maximized';
-export type TabId = 'home' | 'versions' | 'backups' | 'settings';
+export type TabId = 'home' | 'versions' | 'storage' | 'backups' | 'settings';
 
 export interface LauncherConfig {
   port: number;
@@ -30,6 +30,7 @@ export interface LauncherConfig {
   perChannelPort: boolean;
   friendMode: boolean;
   autoActivateUpdatedBuild?: boolean;
+  replaceSameCommitSlot?: boolean;
   lastNpmCiSec?: number | null;
   lastNpmBuildSec?: number | null;
 }
@@ -75,6 +76,14 @@ export interface InstalledVersion {
   pinned: boolean;
   releaseNotes: string | null;
   changelogSnapshot: string | null;
+  customLabel?: string | null;
+  note?: string | null;
+  lastPlayedAt?: string | null;
+  playCount?: number;
+  playtimeSeconds?: number;
+  checksumStatus?: string | null;
+  sha256?: string | null;
+  fileCount?: number | null;
 }
 
 export interface GithubReleaseAssetInfo {
@@ -151,8 +160,25 @@ export interface CleanupSummary {
 export interface StorageUsageStats {
   versionsBytes: number;
   gitCacheBytes: number;
+  gitCacheRepoBytes?: number;
+  gitCacheWorktreeBytes?: number;
+  gitCacheNodeModulesBytes?: number;
+  saveBackupsBytes?: number;
+  browserProfilesBytes?: number;
+  totalAppBytes?: number;
+  freeDiskBytes?: number | null;
+  totalDiskBytes?: number | null;
   versionCount: number;
   unpinnedDeletableCount: number;
+}
+
+export interface IntegrityReport {
+  versionId: string;
+  ok: boolean;
+  hasManifest: boolean;
+  checkedCount: number;
+  missingFiles: string[];
+  corruptedFiles: string[];
 }
 
 export interface SaveBackupMetadata {

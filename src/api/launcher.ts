@@ -9,6 +9,7 @@ import type {
   DownloadProgressEvent,
   GithubReleaseInfo,
   InstalledVersion,
+  IntegrityReport,
   LauncherConfig,
   LauncherSnapshot,
   LogEntry,
@@ -87,6 +88,16 @@ export const launcherApi = {
     releaseNotes: string | null;
   }) => invoke<InstalledVersion>('download_github_release_cmd', params),
   deleteVersion: (id: string) => invoke<void>('delete_version_cmd', { id }),
+  verifyVersionIntegrity: (id: string) =>
+    invoke<IntegrityReport>('verify_version_integrity_cmd', { id }),
+  createBaselineManifest: (id: string) =>
+    invoke<IntegrityReport>('create_baseline_manifest_cmd', { id }),
+  reinstallVersion: (id: string, zipPath: string | null) =>
+    invoke<void>('reinstall_version_cmd', { id, zipPath }),
+  uninstallVersion: (id: string, stopServerIfRunning: boolean) =>
+    invoke<void>('uninstall_version_cmd', { id, stopServerIfRunning }),
+  clearGitCache: (mode: 'worktree' | 'all') =>
+    invoke<void>('clear_git_cache_cmd', { mode }),
   listBackups: () => invoke<SaveBackupEntry[]>('list_backups_cmd'),
   importBackup: (sourcePath: string) =>
     invoke<SaveBackupEntry>('import_backup_cmd', { sourcePath }),

@@ -40,10 +40,12 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex as AsyncMutex;
 use versions::{
-    build_storage_usage_stats, cleanup_unpinned_versions, compute_storage_sizes,
-    delete_installed_version, download_github_release_asset, fetch_github_releases,
-    import_zip_build, list_installed_versions, set_version_pinned, CleanupSummary,
-    GithubReleaseInfo, InstalledVersion, StorageUsageStats, VersionSource,
+    build_storage_usage_stats, check_free_disk_space_for_build, cleanup_unpinned_versions,
+    compute_detailed_storage_sizes, create_baseline_manifest, delete_installed_version,
+    download_github_release_asset, fetch_github_releases, import_zip_build,
+    list_installed_versions, replace_version_dist_preserving_meta, set_version_pinned,
+    verify_version_integrity, CleanupSummary, DetailedStorageSizes, GithubReleaseInfo,
+    InstalledVersion, IntegrityReport, StorageUsageStats, VersionSource,
 };
 
 const MAX_LOG_ENTRIES: usize = 500;
@@ -91,7 +93,7 @@ pub struct AppState {
     pub active_build: Arc<AsyncMutex<Option<ActiveBuildHandle>>>,
     pub update_caches: UpdateCaches,
     pub last_updates: Arc<AsyncMutex<Option<UpdateCheckResult>>>,
-    pub cached_dir_sizes: Arc<Mutex<Option<(u64, u64)>>>,
+    pub cached_dir_sizes: Arc<Mutex<Option<DetailedStorageSizes>>>,
     logs: Arc<Mutex<LogStore>>,
 }
 
@@ -354,7 +356,6 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
     let friend_mode = config.friend_mode;
     let versions_dir = state.versions_dir();
     let backups_dir = state.backups_dir();
-    let git_cache_dir = state.git_cache_dir();
     let size_cache_arc = state.cached_dir_sizes.clone();
 
     let (dev_status, versions, backups, browsers, changelog, storage) =
@@ -369,22 +370,19 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
             let browsers = platform::detect_browsers()?;
 
             let cached_sizes = size_cache_arc.lock().ok().and_then(|g| *g);
-            let (versions_bytes, git_cache_bytes) = match cached_sizes {
-                Some(pair) => pair,
+            let sizes = match cached_sizes {
+                Some(s) => s,
                 None => {
-                    let pair = compute_storage_sizes(&versions_dir, &git_cache_dir);
+                    let s = compute_detailed_storage_sizes(
+                        versions_dir.parent().unwrap_or(&versions_dir),
+                    );
                     if let Ok(mut guard) = size_cache_arc.lock() {
-                        *guard = Some(pair);
+                        *guard = Some(s);
                     }
-                    pair
+                    s
                 }
             };
-            let storage = build_storage_usage_stats(
-                &versions,
-                &active_source,
-                versions_bytes,
-                git_cache_bytes,
-            );
+            let storage = build_storage_usage_stats(&versions, &active_source, sizes);
 
             let changelog = if active_source == "dev" {
                 if !friend_mode && dev_status.valid {
@@ -655,6 +653,8 @@ async fn build_branch_snapshot_cmd(
         versions_root: state.versions_dir(),
         active_build: state.active_build.clone(),
         storage_cache: state.cached_dir_sizes.clone(),
+        force_npm_ci: false,
+        replace_slot_id: None,
     };
     start_branch_snapshot_build(app, build_ctx, branch, sink).await
 }
@@ -972,6 +972,315 @@ async fn delete_version_cmd(
 }
 
 #[tauri::command]
+async fn verify_version_integrity_cmd(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<IntegrityReport, AppError> {
+    let versions_dir = state.versions_dir();
+    tokio::task::spawn_blocking(move || verify_version_integrity(&versions_dir, &id))
+        .await
+        .map_err(|err| AppError::io("Chyba při ověřování integrity verze.", err))?
+}
+
+#[tauri::command]
+async fn create_baseline_manifest_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<IntegrityReport, AppError> {
+    let versions_dir = state.versions_dir();
+    let id_clone = id.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        create_baseline_manifest(&versions_dir, &id_clone)
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při vytváření manifestu verze.", err))??;
+    state.append_log(
+        Some(&app),
+        "info",
+        &format!("Vytvořen základní manifest.json pro verzi {id} ({} souborů).", report.checked_count),
+    );
+    Ok(report)
+}
+
+#[tauri::command]
+async fn reinstall_version_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    zip_path: Option<String>,
+) -> Result<(), AppError> {
+    check_free_disk_space_for_build(&state.app_data_dir)?;
+    let versions_dir = state.versions_dir();
+    let id_clone = id.clone();
+    let installed = tokio::task::spawn_blocking(move || list_installed_versions(&versions_dir))
+        .await
+        .map_err(|err| AppError::io("Chyba při čtení knihovny verzí.", err))??;
+
+    let target = installed
+        .into_iter()
+        .find(|v| v.id == id_clone)
+        .ok_or_else(|| {
+            AppError::not_found(
+                "Vybraná verze pro reinstalaci neexistuje.",
+                id_clone.clone(),
+            )
+        })?;
+
+    // Stop server if currently serving this slot.
+    {
+        let mut srv_guard = state.server.lock().await;
+        if let Some(existing) = srv_guard.as_ref() {
+            if existing.source_id == format!("version:{id}") {
+                if let Some(handle) = srv_guard.take() {
+                    handle.stop().await;
+                }
+            }
+        }
+    }
+
+    match target.source {
+        VersionSource::Branch => {
+            let branch = target.branch.ok_or_else(|| {
+                AppError::invalid_input(
+                    "U této verze chybí název větve pro reinstalaci.",
+                    target.id.clone(),
+                )
+            })?;
+            let sink = state.build_log_sink(&app);
+            let build_ctx = BranchBuildContext {
+                app_data_dir: state.app_data_dir.clone(),
+                config_path: state.config_path.clone(),
+                config_mutex: state.config.clone(),
+                server_mutex: state.server.clone(),
+                versions_root: state.versions_dir(),
+                active_build: state.active_build.clone(),
+                storage_cache: state.cached_dir_sizes.clone(),
+                force_npm_ci: true,
+                replace_slot_id: Some(id),
+            };
+            start_branch_snapshot_build(app, build_ctx, branch, sink).await?;
+        }
+        VersionSource::Github => {
+            let tag = target.release_tag.ok_or_else(|| {
+                AppError::invalid_input(
+                    "U této verze chybí release tag pro znovustažení.",
+                    target.id.clone(),
+                )
+            })?;
+            let releases = fetch_github_releases(&[]).await?;
+            let rel = releases
+                .into_iter()
+                .find(|r| r.tag_name == tag)
+                .ok_or_else(|| {
+                    AppError::not_found(
+                        format!("Release {tag} nebyl na GitHubu nalezen."),
+                        tag.clone(),
+                    )
+                })?;
+            let asset = rel.zip_asset.ok_or_else(|| {
+                AppError::not_found(
+                    format!("Release {tag} neobsahuje .zip balík."),
+                    tag.clone(),
+                )
+            })?;
+            let temp_ver = download_github_release_asset(
+                &app,
+                &state.versions_dir(),
+                &rel.tag_name,
+                &rel.name,
+                &asset.name,
+                &asset.download_url,
+                Some(rel.body),
+            )
+            .await?;
+            let versions_dir2 = state.versions_dir();
+            let temp_id = temp_ver.id.clone();
+            let temp_dist = PathBuf::from(&temp_ver.dist_path);
+            tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+                replace_version_dist_preserving_meta(
+                    &versions_dir2,
+                    &id,
+                    &temp_dist,
+                    false,
+                    None,
+                    None,
+                    None,
+                    temp_ver.checksum_status,
+                )?;
+                let _ = delete_installed_version(&versions_dir2, &temp_id, None);
+                Ok(())
+            })
+            .await
+            .map_err(|err| AppError::io("Chyba při dokončení reinstalace z GitHubu.", err))??;
+            state.invalidate_storage_cache();
+        }
+        VersionSource::Zip => {
+            let raw_zip = zip_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::invalid_input(
+                        "Pro přeinstalování lokálního ZIP buildu je nutné vybrat .zip archiv.",
+                        "zip_path is None",
+                    )
+                })?
+                .to_string();
+            let versions_dir2 = state.versions_dir();
+            tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+                let temp_ver = import_zip_build(
+                    Path::new(&raw_zip),
+                    &versions_dir2,
+                    None,
+                    None,
+                    VersionSource::Zip,
+                    None,
+                    None,
+                    None,
+                )?;
+                let temp_id = temp_ver.id.clone();
+                let temp_dist = PathBuf::from(&temp_ver.dist_path);
+                replace_version_dist_preserving_meta(
+                    &versions_dir2,
+                    &id,
+                    &temp_dist,
+                    false,
+                    None,
+                    None,
+                    None,
+                    Some("manifest".to_string()),
+                )?;
+                let _ = delete_installed_version(&versions_dir2, &temp_id, None);
+                Ok(())
+            })
+            .await
+            .map_err(|err| AppError::io("Chyba při reinstalaci ze .zip archivu.", err))??;
+            state.invalidate_storage_cache();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn uninstall_version_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    stop_server_if_running: bool,
+) -> Result<(), AppError> {
+    {
+        let mut srv_guard = state.server.lock().await;
+        if let Some(existing) = srv_guard.as_ref() {
+            if existing.source_id == format!("version:{id}") {
+                if stop_server_if_running {
+                    if let Some(handle) = srv_guard.take() {
+                        handle.stop().await;
+                    }
+                } else {
+                    return Err(AppError::conflict(
+                        "Tuto verzi právě používá běžící server. Nejprve server zastavte.",
+                        id,
+                    ));
+                }
+            }
+        }
+    }
+
+    let active_root = {
+        let guard = state.server.lock().await;
+        guard.as_ref().map(|s| s.root_dir.clone())
+    };
+    let versions_dir = state.versions_dir();
+    let id_clone = id.clone();
+    tokio::task::spawn_blocking(move || {
+        delete_installed_version(&versions_dir, &id_clone, active_root.as_deref())
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při odinstalaci verze.", err))??;
+
+    state.invalidate_storage_cache();
+    let versions_dir_after = state.versions_dir();
+    let mut cfg = read_config_clone(&state)?;
+    if cfg.active_source == format!("version:{id}") {
+        cfg.active_source = list_installed_versions(&versions_dir_after)
+            .ok()
+            .and_then(|list| list.into_iter().next())
+            .map(|v| format!("version:{}", v.id))
+            .unwrap_or_else(|| "dev".to_string());
+        save_config_atomic(&state.config_path, &cfg)?;
+        if let Ok(mut guard) = state.config.lock() {
+            *guard = cfg;
+        }
+    }
+
+    state.append_log(
+        Some(&app),
+        "info",
+        &format!("Odinstalována verze z knihovny: {id}"),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+async fn clear_git_cache_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<(), AppError> {
+    if state.active_build.lock().await.is_some() {
+        return Err(AppError::conflict(
+            "Nelze vyčistit git-cache, dokud probíhá build.",
+            "active_build is running",
+        ));
+    }
+    let git_cache_dir = state.git_cache_dir();
+    let mode_clone = mode.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+        match mode_clone.as_str() {
+            "worktree" => {
+                let wt = git_cache_dir.join("build-worktree");
+                if wt.exists() {
+                    fs::remove_dir_all(&wt).map_err(|err| {
+                        AppError::io("Nepodařilo se smazat git-cache/build-worktree.", err)
+                    })?;
+                }
+                let repo = git_cache_dir.join("repo");
+                if repo.join(".git").exists() {
+                    let mut cmd = std::process::Command::new("git");
+                    cmd.arg("-C").arg(&repo).args(["worktree", "prune"]);
+                    platform::configure_git_std_command(&mut cmd);
+                    let _ = cmd.output();
+                }
+                Ok(())
+            }
+            "all" => {
+                if git_cache_dir.exists() {
+                    fs::remove_dir_all(&git_cache_dir).map_err(|err| {
+                        AppError::io("Nepodařilo se smazat složku git-cache.", err)
+                    })?;
+                }
+                Ok(())
+            }
+            other => Err(AppError::invalid_input(
+                "Neznámý režim čištění git-cache.",
+                other.to_string(),
+            )),
+        }
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při čištění git-cache.", err))??;
+
+    state.invalidate_storage_cache();
+    state.append_log(
+        Some(&app),
+        "info",
+        &format!("Vyčištěna interní git-cache (režim: {mode})."),
+    );
+    Ok(())
+}
+
+#[tauri::command]
 async fn list_backups_cmd(state: State<'_, AppState>) -> Result<Vec<SaveBackupEntry>, AppError> {
     let dir = state.backups_dir();
     tokio::task::spawn_blocking(move || list_backups(&dir))
@@ -1134,23 +1443,19 @@ async fn export_diagnostics_cmd(
 ) -> Result<(), AppError> {
     let cfg = read_config_clone(&state)?;
     let versions_dir = state.versions_dir();
-    let git_cache_dir = state.git_cache_dir();
     let active_source = cfg.active_source.clone();
 
     let (browsers, versions, storage) = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
         let browsers = platform::detect_browsers()?;
         let versions = list_installed_versions(&versions_dir)?;
-        let (versions_bytes, git_cache_bytes) = compute_storage_sizes(&versions_dir, &git_cache_dir);
-        let storage =
-            build_storage_usage_stats(&versions, &active_source, versions_bytes, git_cache_bytes);
+        let sizes = compute_detailed_storage_sizes(
+            versions_dir.parent().unwrap_or(&versions_dir),
+        );
+        let storage = build_storage_usage_stats(&versions, &active_source, sizes);
         Ok((browsers, versions, storage))
     })
     .await
     .map_err(|err| AppError::io("Chyba při přípravě diagnostiky na pozadí.", err))??;
-
-    if let Ok(mut guard) = state.cached_dir_sizes.lock() {
-        *guard = Some((storage.versions_bytes, storage.git_cache_bytes));
-    }
 
     let server_status = {
         let guard = state.server.lock().await;
@@ -1434,6 +1739,11 @@ pub fn run() {
             fetch_github_releases_cmd,
             download_github_release_cmd,
             delete_version_cmd,
+            verify_version_integrity_cmd,
+            create_baseline_manifest_cmd,
+            reinstall_version_cmd,
+            uninstall_version_cmd,
+            clear_git_cache_cmd,
             list_backups_cmd,
             import_backup_cmd,
             export_backup_cmd,

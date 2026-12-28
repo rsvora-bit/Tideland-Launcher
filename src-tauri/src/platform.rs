@@ -32,6 +32,54 @@ pub fn configure_git_std_command(cmd: &mut Command) {
     cmd.env("GIT_TERMINAL_PROMPT", "0");
 }
 
+pub fn disk_space_info(path: &Path) -> (Option<u64>, Option<u64>) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                lpDirectoryName: *const u16,
+                lpFreeBytesAvailableToCaller: *mut u64,
+                lpTotalNumberOfBytes: *mut u64,
+                lpTotalNumberOfFreeBytes: *mut u64,
+            ) -> i32;
+        }
+
+        let target = if path.exists() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        let mut wide: Vec<u16> = target.as_os_str().encode_wide().collect();
+        wide.push(0);
+
+        let mut free_avail: u64 = 0;
+        let mut total_bytes: u64 = 0;
+        let mut total_free: u64 = 0;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_avail,
+                &mut total_bytes,
+                &mut total_free,
+            )
+        };
+        if ok != 0 {
+            (Some(free_avail), Some(total_bytes))
+        } else {
+            (None, None)
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        (None, None)
+    }
+}
+
 pub fn configure_hidden_tokio_command(cmd: &mut tokio::process::Command) {
     #[cfg(target_os = "windows")]
     {

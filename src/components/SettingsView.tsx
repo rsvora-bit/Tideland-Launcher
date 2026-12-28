@@ -213,6 +213,23 @@ export function SettingsView({
               onChange={(e) => commitConfig({ autoActivateUpdatedBuild: e.target.checked })}
             />
           </div>
+
+          <div className="toggle-row" style={{ marginTop: '12px' }}>
+            <div>
+              <div className="field-label">Nahrazovat nepřipnutý slot stejného commitu</div>
+              <div className="field-hint">
+                Při přestavění stejné větve a commitu atomicky nahradí stávající nepřipnutý slot
+                místo vytváření kopií (-2).
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Nahrazovat nepřipnutý slot stejného commitu"
+              className="toggle-checkbox"
+              checked={config.replaceSameCommitSlot ?? true}
+              onChange={(e) => commitConfig({ replaceSameCommitSlot: e.target.checked })}
+            />
+          </div>
         </section>
 
         <section className="glass-card">

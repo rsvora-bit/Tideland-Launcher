@@ -909,7 +909,9 @@ pub struct BranchBuildContext {
     pub server_mutex: Arc<Mutex<Option<crate::server::ServerHandle>>>,
     pub versions_root: PathBuf,
     pub active_build: Arc<Mutex<Option<ActiveBuildHandle>>>,
-    pub storage_cache: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
+    pub storage_cache: Arc<std::sync::Mutex<Option<crate::versions::DetailedStorageSizes>>>,
+    pub force_npm_ci: bool,
+    pub replace_slot_id: Option<String>,
 }
 
 fn emit_branch_step(
@@ -948,6 +950,7 @@ pub async fn start_branch_snapshot_build(
     let valid_branch = validate_branch_name(&branch)?.to_string();
     platform::npm_executable()?;
     check_git_available()?;
+    crate::versions::check_free_disk_space_for_build(&ctx.app_data_dir)?;
 
     let mut guard = ctx.active_build.lock().await;
     if guard.is_some() {
@@ -969,7 +972,7 @@ pub async fn start_branch_snapshot_build(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
-    let (est_ci, est_build, auto_activate) = ctx
+    let (est_ci, est_build, auto_activate, replace_same_commit) = ctx
         .config_mutex
         .lock()
         .map(|c| {
@@ -977,9 +980,10 @@ pub async fn start_branch_snapshot_build(
                 c.last_npm_ci_sec.unwrap_or(20),
                 c.last_npm_build_sec.unwrap_or(12),
                 c.auto_activate_updated_build,
+                c.replace_same_commit_slot,
             )
         })
-        .unwrap_or((20, 12, true));
+        .unwrap_or((20, 12, true, true));
     let estimated_total_sec = 4 + est_ci.min(180) + est_build.min(180);
 
     emit_branch_step(
@@ -995,6 +999,9 @@ pub async fn start_branch_snapshot_build(
         &format!("Zahájen build větve {valid_branch} v interní složce git-cache."),
     );
 
+    let force_npm_ci = ctx.force_npm_ci;
+    let replace_slot_id = ctx.replace_slot_id.clone();
+
     tokio::spawn(async move {
         let result = execute_branch_build_pipeline(
             &app,
@@ -1002,10 +1009,14 @@ pub async fn start_branch_snapshot_build(
             &ctx.versions_root,
             &valid_branch,
             &ctx.active_build,
+            &ctx.server_mutex,
             &cancelled_flag,
             &log_sink,
             started_at_ms,
             estimated_total_sec,
+            force_npm_ci,
+            replace_slot_id,
+            replace_same_commit,
         )
         .await;
 
@@ -1101,10 +1112,14 @@ async fn execute_branch_build_pipeline(
     versions_root: &Path,
     branch: &str,
     active_build: &Arc<Mutex<Option<ActiveBuildHandle>>>,
+    server_mutex: &Arc<Mutex<Option<crate::server::ServerHandle>>>,
     cancelled_flag: &Arc<AtomicBool>,
     log_sink: &Arc<dyn Fn(&str, &str) + Send + Sync>,
     started_at_ms: u64,
     estimated_total_sec: u32,
+    force_npm_ci: bool,
+    replace_slot_id: Option<String>,
+    replace_same_commit: bool,
 ) -> Result<(InstalledVersion, Option<u32>, u32), AppError> {
     let app_dir_owned = app_data_dir.to_path_buf();
     let branch_owned = branch.to_string();
@@ -1166,9 +1181,17 @@ async fn execute_branch_build_pipeline(
             };
 
             let marker_path = worktree_dir.join(".launcher-lock.sha256");
+            if force_npm_ci {
+                let _ = fs::remove_file(&marker_path);
+                let nm = worktree_dir.join("node_modules");
+                if nm.exists() {
+                    let _ = fs::remove_dir_all(&nm);
+                }
+            }
             let existing_marker = fs::read_to_string(&marker_path).ok();
             let node_modules_exists = worktree_dir.join("node_modules").is_dir();
-            let needs_npm_ci = !node_modules_exists
+            let needs_npm_ci = force_npm_ci
+                || !node_modules_exists
                 || match (&lock_sha, &existing_marker) {
                     (Some(cur), Some(prev)) => cur.trim() != prev.trim(),
                     _ => true,
@@ -1255,11 +1278,58 @@ async fn execute_branch_build_pipeline(
         format!("4/4 Ukládám verzi {branch} do knihovny…"),
     );
 
+    let active_server_root = {
+        let srv_guard = server_mutex.lock().await;
+        srv_guard.as_ref().map(|s| s.root_dir.clone())
+    };
+
     let versions_owned = versions_root.to_path_buf();
     let branch_owned = branch.to_string();
     let installed = tokio::task::spawn_blocking(move || {
         let dist_dir = worktree_dir.join("dist");
         let changelog_snapshot = read_bounded_changelog_snapshot(&worktree_dir);
+
+        if let Some(target_id) = replace_slot_id {
+            return crate::versions::replace_version_dist_preserving_meta(
+                &versions_owned,
+                &target_id,
+                &dist_dir,
+                false,
+                Some(sha),
+                if commit_msg.is_empty() {
+                    None
+                } else {
+                    Some(commit_msg)
+                },
+                changelog_snapshot,
+                Some("manifest".to_string()),
+            );
+        }
+
+        if replace_same_commit {
+            if let Some(existing) = crate::versions::find_replaceable_branch_slot(
+                &versions_owned,
+                &branch_owned,
+                &sha,
+                active_server_root.as_deref(),
+            ) {
+                return crate::versions::replace_version_dist_preserving_meta(
+                    &versions_owned,
+                    &existing.id,
+                    &dist_dir,
+                    false,
+                    Some(sha),
+                    if commit_msg.is_empty() {
+                        None
+                    } else {
+                        Some(commit_msg)
+                    },
+                    changelog_snapshot,
+                    Some("manifest".to_string()),
+                );
+            }
+        }
+
         let short_sha: String = sha.chars().take(7).collect();
         let display_name = if branch_owned == "main" {
             format!("Main ({short_sha})")

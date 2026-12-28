@@ -3,6 +3,7 @@ use crate::error::AppError;
 use chrono::Local;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
@@ -64,6 +65,22 @@ pub struct InstalledVersion {
     pub release_notes: Option<String>,
     #[serde(default)]
     pub changelog_snapshot: Option<String>,
+    #[serde(default)]
+    pub custom_label: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub last_played_at: Option<String>,
+    #[serde(default)]
+    pub play_count: u64,
+    #[serde(default)]
+    pub playtime_seconds: u64,
+    #[serde(default)]
+    pub checksum_status: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub file_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +108,22 @@ struct VersionMetadataFile {
     pub release_notes: Option<String>,
     #[serde(default)]
     pub changelog_snapshot: Option<String>,
+    #[serde(default)]
+    pub custom_label: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub last_played_at: Option<String>,
+    #[serde(default)]
+    pub play_count: u64,
+    #[serde(default)]
+    pub playtime_seconds: u64,
+    #[serde(default)]
+    pub checksum_status: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub file_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,8 +138,52 @@ pub struct CleanupSummary {
 pub struct StorageUsageStats {
     pub versions_bytes: u64,
     pub git_cache_bytes: u64,
+    #[serde(default)]
+    pub git_cache_repo_bytes: u64,
+    #[serde(default)]
+    pub git_cache_worktree_bytes: u64,
+    #[serde(default)]
+    pub git_cache_node_modules_bytes: u64,
+    #[serde(default)]
+    pub save_backups_bytes: u64,
+    #[serde(default)]
+    pub browser_profiles_bytes: u64,
+    #[serde(default)]
+    pub total_app_bytes: u64,
+    #[serde(default)]
+    pub free_disk_bytes: Option<u64>,
+    #[serde(default)]
+    pub total_disk_bytes: Option<u64>,
     pub version_count: usize,
     pub unpinned_deletable_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestFileEntry {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionManifest {
+    pub files: Vec<ManifestFileEntry>,
+    pub total_bytes: u64,
+    pub file_count: usize,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrityReport {
+    pub version_id: String,
+    pub ok: bool,
+    pub has_manifest: bool,
+    pub checked_count: usize,
+    pub missing_files: Vec<String>,
+    pub corrupted_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,6 +292,14 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
                     pinned: meta.pinned,
                     release_notes: meta.release_notes,
                     changelog_snapshot: meta.changelog_snapshot,
+                    custom_label: meta.custom_label,
+                    note: meta.note,
+                    last_played_at: meta.last_played_at,
+                    play_count: meta.play_count,
+                    playtime_seconds: meta.playtime_seconds,
+                    checksum_status: meta.checksum_status,
+                    sha256: meta.sha256,
+                    file_count: meta.file_count,
                 });
             }
         }
@@ -385,6 +470,8 @@ fn finalize_version_from_dir(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| name.clone());
 
+    let (file_count, _) = generate_and_write_manifest(&target_dir)?;
+
     let meta = VersionMetadataFile {
         id: safe_id.to_string(),
         name,
@@ -400,6 +487,14 @@ fn finalize_version_from_dir(
         pinned: opts.pinned,
         release_notes: opts.release_notes,
         changelog_snapshot: opts.changelog_snapshot,
+        custom_label: None,
+        note: None,
+        last_played_at: None,
+        play_count: 0,
+        playtime_seconds: 0,
+        checksum_status: Some("manifest".to_string()),
+        sha256: None,
+        file_count: Some(file_count),
     };
 
     write_version_meta_atomic(&target_dir, &meta).map_err(|err| {
@@ -423,7 +518,359 @@ fn finalize_version_from_dir(
         pinned: meta.pinned,
         release_notes: meta.release_notes,
         changelog_snapshot: meta.changelog_snapshot,
+        custom_label: meta.custom_label,
+        note: meta.note,
+        last_played_at: meta.last_played_at,
+        play_count: meta.play_count,
+        playtime_seconds: meta.playtime_seconds,
+        checksum_status: meta.checksum_status,
+        sha256: meta.sha256,
+        file_count: meta.file_count,
     })
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String, AppError> {
+    let mut file = fs::File::open(path)
+        .map_err(|err| AppError::io("Nepodařilo se otevřít soubor pro výpočet SHA-256.", err))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|err| AppError::io("Chyba při čtení souboru pro SHA-256.", err))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+pub fn generate_and_write_manifest(version_dir: &Path) -> Result<(usize, u64), AppError> {
+    let dist_dir = version_dir.join("dist");
+    if !dist_dir.is_dir() {
+        return Err(AppError::not_found(
+            "Složka dist/ ve verzi neexistuje.",
+            dist_dir.display().to_string(),
+        ));
+    }
+
+    let mut files: Vec<ManifestFileEntry> = Vec::new();
+    let mut stack = vec![dist_dir.clone()];
+    let mut total_bytes: u64 = 0;
+
+    while let Some(current) = stack.pop() {
+        let entries = fs::read_dir(&current)
+            .map_err(|err| AppError::io("Nepodařilo se přečíst složku dist/.", err))?;
+        for entry_res in entries {
+            let entry =
+                entry_res.map_err(|err| AppError::io("Chyba při čtení položky dist/.", err))?;
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() {
+                let rel = path
+                    .strip_prefix(&dist_dir)
+                    .map_err(|err| AppError::io("Chyba relativní cesty manifestu.", err))?;
+                let rel_norm = rel.to_string_lossy().replace('\\', "/");
+                let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let sha256 = sha256_file_hex(&path)?;
+                total_bytes = total_bytes.saturating_add(size_bytes);
+                files.push(ManifestFileEntry {
+                    path: rel_norm,
+                    size_bytes,
+                    sha256,
+                });
+            }
+        }
+    }
+
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let file_count = files.len();
+    let manifest = VersionManifest {
+        files,
+        total_bytes,
+        file_count,
+        created_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    };
+
+    let json = serde_json::to_string_pretty(&manifest)
+        .map_err(|err| AppError::io("Nepodařilo se serializovat manifest.json.", err))?;
+    let tmp = version_dir.join(format!("manifest.json.tmp.{}", next_unique_tag()));
+    let final_path = version_dir.join("manifest.json");
+    let res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    res.and_then(|_| fs::rename(&tmp, &final_path)).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        AppError::io("Nepodařilo se uložit manifest.json.", err)
+    })?;
+
+    Ok((file_count, total_bytes))
+}
+
+pub fn verify_version_integrity(
+    versions_root: &Path,
+    id: &str,
+) -> Result<IntegrityReport, AppError> {
+    if !is_safe_identifier(id) {
+        return Err(AppError::invalid_input(
+            "Neplatný identifikátor verze.",
+            id.to_string(),
+        ));
+    }
+    let version_dir = versions_root.join(id);
+    let dist_dir = version_dir.join("dist");
+    if !dist_dir.is_dir() {
+        return Err(AppError::not_found(
+            "Vybraná verze v knihovně neexistuje.",
+            version_dir.display().to_string(),
+        ));
+    }
+
+    let manifest_path = version_dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Ok(IntegrityReport {
+            version_id: id.to_string(),
+            ok: false,
+            has_manifest: false,
+            checked_count: 0,
+            missing_files: Vec::new(),
+            corrupted_files: Vec::new(),
+        });
+    }
+
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst manifest.json.", err))?;
+    let manifest: VersionManifest = serde_json::from_str(raw.trim_start_matches('\u{FEFF}'))
+        .map_err(|err| AppError::invalid_input("Poškozený soubor manifest.json.", err.to_string()))?;
+
+    let mut missing_files = Vec::new();
+    let mut corrupted_files = Vec::new();
+    let mut checked_count = 0usize;
+
+    for entry in &manifest.files {
+        checked_count += 1;
+        let mut target = dist_dir.clone();
+        for seg in entry.path.split('/') {
+            if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\\') {
+                corrupted_files.push(entry.path.clone());
+                continue;
+            }
+            target.push(seg);
+        }
+        if !target.is_file() {
+            missing_files.push(entry.path.clone());
+            continue;
+        }
+        let actual_size = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+        if actual_size != entry.size_bytes {
+            corrupted_files.push(entry.path.clone());
+            continue;
+        }
+        match sha256_file_hex(&target) {
+            Ok(actual_sha) if actual_sha == entry.sha256 => {}
+            _ => corrupted_files.push(entry.path.clone()),
+        }
+    }
+
+    let ok = missing_files.is_empty() && corrupted_files.is_empty();
+    Ok(IntegrityReport {
+        version_id: id.to_string(),
+        ok,
+        has_manifest: true,
+        checked_count,
+        missing_files,
+        corrupted_files,
+    })
+}
+
+pub fn create_baseline_manifest(
+    versions_root: &Path,
+    id: &str,
+) -> Result<IntegrityReport, AppError> {
+    if !is_safe_identifier(id) {
+        return Err(AppError::invalid_input(
+            "Neplatný identifikátor verze.",
+            id.to_string(),
+        ));
+    }
+    let version_dir = versions_root.join(id);
+    let (file_count, _) = generate_and_write_manifest(&version_dir)?;
+
+    let meta_path = version_dir.join("meta.json");
+    if meta_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&meta_path) {
+            if let Ok(mut meta) =
+                serde_json::from_str::<VersionMetadataFile>(raw.trim_start_matches('\u{FEFF}'))
+            {
+                meta.file_count = Some(file_count);
+                if meta.checksum_status.is_none() {
+                    meta.checksum_status = Some("manifest".to_string());
+                }
+                let _ = write_version_meta_atomic(&version_dir, &meta);
+            }
+        }
+    }
+
+    verify_version_integrity(versions_root, id)
+}
+
+pub fn find_replaceable_branch_slot(
+    versions_root: &Path,
+    branch: &str,
+    commit_sha: &str,
+    active_server_root: Option<&Path>,
+) -> Option<InstalledVersion> {
+    let installed = list_installed_versions(versions_root).ok()?;
+    let canon_server = active_server_root.and_then(|p| fs::canonicalize(p).ok());
+    installed.into_iter().find(|v| {
+        !v.pinned
+            && v.source == VersionSource::Branch
+            && v.branch.as_deref() == Some(branch)
+            && v.commit_sha
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(commit_sha))
+            && match &canon_server {
+                Some(srv) => fs::canonicalize(&v.dist_path).ok().as_ref() != Some(srv),
+                None => true,
+            }
+    })
+}
+
+pub fn replace_version_dist_preserving_meta(
+    versions_root: &Path,
+    id: &str,
+    source_dist: &Path,
+    move_source: bool,
+    new_commit_sha: Option<String>,
+    new_commit_message: Option<String>,
+    new_changelog_snapshot: Option<String>,
+    new_checksum_status: Option<String>,
+) -> Result<InstalledVersion, AppError> {
+    if !is_safe_identifier(id) {
+        return Err(AppError::invalid_input(
+            "Neplatný identifikátor verze.",
+            id.to_string(),
+        ));
+    }
+    let version_dir = versions_root.join(id);
+    let meta_path = version_dir.join("meta.json");
+    if !meta_path.is_file() {
+        return Err(AppError::not_found(
+            "Cílová verze pro nahrazení neexistuje.",
+            version_dir.display().to_string(),
+        ));
+    }
+
+    let raw = fs::read_to_string(&meta_path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst meta.json verze.", err))?;
+    let mut meta: VersionMetadataFile =
+        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).map_err(|err| {
+            AppError::invalid_input("Poškozený meta.json verze.", err.to_string())
+        })?;
+
+    let size_bytes = compute_dir_size(source_dist)?;
+    let tmp_dist = version_dir.join(format!(".tmp-dist-{}", next_unique_tag()));
+    if move_source {
+        fs::rename(source_dist, &tmp_dist)
+            .map_err(|err| AppError::io("Nepodařilo se přesunout nový dist/.", err))?;
+    } else {
+        copy_dir_recursive(source_dist, &tmp_dist)?;
+    }
+
+    let target_dist = version_dir.join("dist");
+    let old_dist = version_dir.join(format!(".old-dist-{}", next_unique_tag()));
+    if target_dist.exists() {
+        fs::rename(&target_dist, &old_dist)
+            .map_err(|err| AppError::io("Nepodařilo se připravit výměnu složky dist/.", err))?;
+    }
+
+    if let Err(err) = fs::rename(&tmp_dist, &target_dist) {
+        if old_dist.exists() {
+            let _ = fs::rename(&old_dist, &target_dist);
+        }
+        let _ = fs::remove_dir_all(&tmp_dist);
+        return Err(AppError::io("Nepodařilo se aktivovat nový dist/.", err));
+    }
+    if old_dist.exists() {
+        let _ = fs::remove_dir_all(&old_dist);
+    }
+
+    let (file_count, _) = generate_and_write_manifest(&version_dir)?;
+
+    meta.size_bytes = size_bytes;
+    meta.installed_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    meta.file_count = Some(file_count);
+    if new_commit_sha.is_some() {
+        meta.commit_sha = new_commit_sha;
+    }
+    if new_commit_message.is_some() {
+        meta.commit_message = new_commit_message;
+    }
+    if new_changelog_snapshot.is_some() {
+        meta.changelog_snapshot = new_changelog_snapshot;
+    }
+    if new_checksum_status.is_some() {
+        meta.checksum_status = new_checksum_status;
+    }
+
+    write_version_meta_atomic(&version_dir, &meta)?;
+
+    Ok(InstalledVersion {
+        id: meta.id,
+        name: meta.name,
+        version: meta.version,
+        source: meta.source,
+        installed_at: meta.installed_at,
+        size_bytes: meta.size_bytes,
+        dist_path: target_dist.to_string_lossy().to_string(),
+        release_tag: meta.release_tag,
+        asset_name: meta.asset_name,
+        branch: meta.branch,
+        commit_sha: meta.commit_sha,
+        commit_message: meta.commit_message,
+        pinned: meta.pinned,
+        release_notes: meta.release_notes,
+        changelog_snapshot: meta.changelog_snapshot,
+        custom_label: meta.custom_label,
+        note: meta.note,
+        last_played_at: meta.last_played_at,
+        play_count: meta.play_count,
+        playtime_seconds: meta.playtime_seconds,
+        checksum_status: meta.checksum_status,
+        sha256: meta.sha256,
+        file_count: meta.file_count,
+    })
+}
+
+pub fn check_free_disk_space_for_build(app_data_dir: &Path) -> Result<(), AppError> {
+    let (free_opt, _) = crate::platform::disk_space_info(app_data_dir);
+    if let Some(free) = free_opt {
+        if free < 1_073_741_824 {
+            return Err(AppError::invalid_input(
+                format!(
+                    "Na disku zbývá méně než 1 GB volného místa ({:.1} MB). Uvolněte místo před buildem nebo stažením.",
+                    free as f64 / (1024.0 * 1024.0)
+                ),
+                format!("free_disk_bytes={free}"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn write_version_meta_atomic(
@@ -494,6 +941,14 @@ pub fn set_version_pinned(
         pinned: meta.pinned,
         release_notes: meta.release_notes,
         changelog_snapshot: meta.changelog_snapshot,
+        custom_label: meta.custom_label,
+        note: meta.note,
+        last_played_at: meta.last_played_at,
+        play_count: meta.play_count,
+        playtime_seconds: meta.playtime_seconds,
+        checksum_status: meta.checksum_status,
+        sha256: meta.sha256,
+        file_count: meta.file_count,
     })
 }
 
@@ -525,25 +980,62 @@ pub fn cleanup_unpinned_versions(
     })
 }
 
-pub fn compute_storage_sizes(versions_root: &Path, git_cache_dir: &Path) -> (u64, u64) {
-    let versions_bytes = if versions_root.is_dir() {
-        compute_dir_size(versions_root).unwrap_or(0)
-    } else {
-        0
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DetailedStorageSizes {
+    pub versions_bytes: u64,
+    pub git_cache_bytes: u64,
+    pub git_cache_repo_bytes: u64,
+    pub git_cache_worktree_bytes: u64,
+    pub git_cache_node_modules_bytes: u64,
+    pub save_backups_bytes: u64,
+    pub browser_profiles_bytes: u64,
+    pub free_disk_bytes: Option<u64>,
+    pub total_disk_bytes: Option<u64>,
+}
+
+pub fn compute_detailed_storage_sizes(app_data_dir: &Path) -> DetailedStorageSizes {
+    let versions_root = app_data_dir.join("versions");
+    let git_cache_dir = app_data_dir.join("git-cache");
+    let repo_dir = git_cache_dir.join("repo");
+    let worktree_dir = git_cache_dir.join("build-worktree");
+    let node_modules_dir = worktree_dir.join("node_modules");
+    let backups_dir = app_data_dir.join("save-backups");
+    let profiles_dir = app_data_dir.join("browser-profiles");
+
+    let dir_size = |p: &Path| -> u64 {
+        if p.is_dir() {
+            compute_dir_size(p).unwrap_or(0)
+        } else {
+            0
+        }
     };
-    let git_cache_bytes = if git_cache_dir.is_dir() {
-        compute_dir_size(git_cache_dir).unwrap_or(0)
-    } else {
-        0
-    };
-    (versions_bytes, git_cache_bytes)
+
+    let versions_bytes = dir_size(&versions_root);
+    let git_cache_bytes = dir_size(&git_cache_dir);
+    let git_cache_repo_bytes = dir_size(&repo_dir);
+    let git_cache_worktree_bytes = dir_size(&worktree_dir);
+    let git_cache_node_modules_bytes = dir_size(&node_modules_dir);
+    let save_backups_bytes = dir_size(&backups_dir);
+    let browser_profiles_bytes = dir_size(&profiles_dir);
+    let (free_disk_bytes, total_disk_bytes) = crate::platform::disk_space_info(app_data_dir);
+
+    DetailedStorageSizes {
+        versions_bytes,
+        git_cache_bytes,
+        git_cache_repo_bytes,
+        git_cache_worktree_bytes,
+        git_cache_node_modules_bytes,
+        save_backups_bytes,
+        browser_profiles_bytes,
+        free_disk_bytes,
+        total_disk_bytes,
+    }
 }
 
 pub fn build_storage_usage_stats(
     installed: &[InstalledVersion],
     active_source: &str,
-    versions_bytes: u64,
-    git_cache_bytes: u64,
+    sizes: DetailedStorageSizes,
 ) -> StorageUsageStats {
     let version_count = installed.len();
     let unpinned_deletable_count = installed
@@ -551,9 +1043,23 @@ pub fn build_storage_usage_stats(
         .filter(|v| !v.pinned && active_source != format!("version:{}", v.id))
         .count();
 
+    let total_app_bytes = sizes
+        .versions_bytes
+        .saturating_add(sizes.git_cache_bytes)
+        .saturating_add(sizes.save_backups_bytes)
+        .saturating_add(sizes.browser_profiles_bytes);
+
     StorageUsageStats {
-        versions_bytes,
-        git_cache_bytes,
+        versions_bytes: sizes.versions_bytes,
+        git_cache_bytes: sizes.git_cache_bytes,
+        git_cache_repo_bytes: sizes.git_cache_repo_bytes,
+        git_cache_worktree_bytes: sizes.git_cache_worktree_bytes,
+        git_cache_node_modules_bytes: sizes.git_cache_node_modules_bytes,
+        save_backups_bytes: sizes.save_backups_bytes,
+        browser_profiles_bytes: sizes.browser_profiles_bytes,
+        total_app_bytes,
+        free_disk_bytes: sizes.free_disk_bytes,
+        total_disk_bytes: sizes.total_disk_bytes,
         version_count,
         unpinned_deletable_count,
     }
@@ -562,12 +1068,13 @@ pub fn build_storage_usage_stats(
 #[cfg(test)]
 pub fn storage_usage_stats(
     versions_root: &Path,
-    git_cache_dir: &Path,
+    _git_cache_dir: &Path,
     active_source: &str,
 ) -> StorageUsageStats {
     let installed = list_installed_versions(versions_root).unwrap_or_default();
-    let (versions_bytes, git_cache_bytes) = compute_storage_sizes(versions_root, git_cache_dir);
-    build_storage_usage_stats(&installed, active_source, versions_bytes, git_cache_bytes)
+    let parent = versions_root.parent().unwrap_or(versions_root);
+    let sizes = compute_detailed_storage_sizes(parent);
+    build_storage_usage_stats(&installed, active_source, sizes)
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), AppError> {

@@ -73,6 +73,8 @@ pub struct LauncherConfig {
     pub friend_mode: bool,
     #[serde(default = "default_true")]
     pub auto_activate_updated_build: bool,
+    #[serde(default = "default_true")]
+    pub replace_same_commit_slot: bool,
     #[serde(default)]
     pub last_npm_ci_sec: Option<u32>,
     #[serde(default)]
@@ -119,6 +121,7 @@ impl Default for LauncherConfig {
             per_channel_port: false,
             friend_mode: false,
             auto_activate_updated_build: true,
+            replace_same_commit_slot: true,
             last_npm_ci_sec: None,
             last_npm_build_sec: None,
         }
@@ -439,6 +442,7 @@ mod tests {
             per_channel_port: true,
             friend_mode: true,
             auto_activate_updated_build: false,
+            replace_same_commit_slot: true,
             last_npm_ci_sec: Some(18),
             last_npm_build_sec: Some(12),
         };

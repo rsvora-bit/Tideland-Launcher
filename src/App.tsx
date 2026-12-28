@@ -8,6 +8,7 @@ import { HomeView } from './components/HomeView';
 import { LogDrawer } from './components/LogDrawer';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
+import { StorageView } from './components/StorageView';
 import { VersionsView } from './components/VersionsView';
 import type {
   BuildStatusEvent,
@@ -39,12 +40,14 @@ const DEFAULT_CONFIG: LauncherConfig = {
   perChannelPort: false,
   friendMode: false,
   autoActivateUpdatedBuild: true,
+  replaceSameCommitSlot: true,
   lastNpmCiSec: null,
   lastNpmBuildSec: null,
 };
 
 type PendingConfirm =
   | { kind: 'version'; item: InstalledVersion }
+  | { kind: 'uninstall'; item: InstalledVersion }
   | { kind: 'backup'; item: SaveBackupEntry }
   | { kind: 'cleanupUnpinned'; count: number };
 
@@ -504,6 +507,13 @@ export function App() {
           kind: 'success',
           text: `Verze ${pendingConfirm.item.name} byla smazána.`,
         });
+      } else if (pendingConfirm.kind === 'uninstall') {
+        await launcherApi.uninstallVersion(pendingConfirm.item.id, true);
+        await loadSnapshot({ silent: true });
+        setBanner({
+          kind: 'success',
+          text: `Verze ${pendingConfirm.item.name} byla odinstalována.`,
+        });
       } else if (pendingConfirm.kind === 'backup') {
         await launcherApi.deleteBackup(pendingConfirm.item.id);
         await loadSnapshot({ silent: true });
@@ -525,6 +535,65 @@ export function App() {
       showError(err);
     } finally {
       setConfirmBusy(false);
+    }
+  };
+
+  const handleVerifyIntegrity = async (id: string) => {
+    try {
+      return await launcherApi.verifyVersionIntegrity(id);
+    } catch (err) {
+      showError(err);
+      return null;
+    }
+  };
+
+  const handleCreateManifest = async (id: string) => {
+    try {
+      const rep = await launcherApi.createBaselineManifest(id);
+      await loadSnapshot({ silent: true });
+      setBanner({ kind: 'success', text: `Manifest vytvořen (${rep.checkedCount} souborů).` });
+      return rep;
+    } catch (err) {
+      showError(err);
+      return null;
+    }
+  };
+
+  const handleReinstallVersion = async (ver: InstalledVersion) => {
+    try {
+      let zipPath: string | null = null;
+      if (ver.source === 'zip') {
+        const selected = await openDialog({
+          multiple: false,
+          title: `Vyberte .zip archiv pro přeinstalování ${ver.name}`,
+          filters: [{ name: 'ZIP archiv', extensions: ['zip'] }],
+        });
+        if (!selected || Array.isArray(selected)) return;
+        zipPath = selected;
+      }
+      if (ver.source === 'branch') {
+        setLogsOpen(true);
+      }
+      await launcherApi.reinstallVersion(ver.id, zipPath);
+      if (ver.source !== 'branch') {
+        await loadSnapshot({ silent: true });
+        setBanner({ kind: 'success', text: `Verze ${ver.name} byla přeinstalována.` });
+      }
+    } catch (err) {
+      showError(err);
+    }
+  };
+
+  const handleClearGitCache = async (mode: 'worktree' | 'all') => {
+    try {
+      await launcherApi.clearGitCache(mode);
+      await loadSnapshot({ silent: true });
+      setBanner({
+        kind: 'success',
+        text: mode === 'worktree' ? 'build-worktree byl vyčištěn.' : 'Celá git-cache byla vyčištěna.',
+      });
+    } catch (err) {
+      showError(err);
     }
   };
 
@@ -715,6 +784,34 @@ export function App() {
             />
           )}
 
+          {activeTab === 'storage' && (
+            <StorageView
+              config={config}
+              versions={snapshot?.versions ?? []}
+              server={server}
+              storage={
+                snapshot?.storage ?? {
+                  versionsBytes: 0,
+                  gitCacheBytes: 0,
+                  versionCount: 0,
+                  unpinnedDeletableCount: 0,
+                }
+              }
+              updates={updates}
+              buildRunning={buildRunning}
+              dataDir={snapshot?.dataDir ?? ''}
+              onVerifyIntegrity={handleVerifyIntegrity}
+              onCreateManifest={handleCreateManifest}
+              onReinstallVersion={(ver) => void handleReinstallVersion(ver)}
+              onRequestUninstallVersion={(ver) =>
+                setPendingConfirm({ kind: 'uninstall', item: ver })
+              }
+              onBuildBranch={handleBuildBranch}
+              onClearGitCache={(mode) => void handleClearGitCache(mode)}
+              onOpenFolder={handleOpenFolder}
+            />
+          )}
+
           {activeTab === 'backups' && (
             <BackupsView
               loading={loading}
@@ -802,20 +899,30 @@ export function App() {
         title={
           pendingConfirm?.kind === 'version'
             ? 'Smazat nainstalovanou verzi?'
-            : pendingConfirm?.kind === 'backup'
-              ? 'Smazat zálohu savu?'
-              : 'Vyčistit staré nepřipnuté buildy?'
+            : pendingConfirm?.kind === 'uninstall'
+              ? 'Odinstalovat verzi?'
+              : pendingConfirm?.kind === 'backup'
+                ? 'Smazat zálohu savu?'
+                : 'Vyčistit staré nepřipnuté buildy?'
         }
         description={
           pendingConfirm?.kind === 'version'
             ? `Opravdu chcete odstranit build „${pendingConfirm.item.name}“ (${pendingConfirm.item.id}) z knihovny verzí? Tato akce je nevratná.`
-            : pendingConfirm?.kind === 'backup'
-              ? `Opravdu chcete smazat zálohu „${pendingConfirm.item.fileName}“?`
-              : pendingConfirm
-                ? `Odstraní se až ${pendingConfirm.count} nepřipnutých buildů (aktivní verze ani běžící server nebudou smazány).`
-                : ''
+            : pendingConfirm?.kind === 'uninstall'
+              ? `Opravdu chcete odinstalovat „${pendingConfirm.item.name}“ (${pendingConfirm.item.id})? Pokud zrovna běží na serveru, server bude bezpečně zastaven. Zálohy savů zůstanou zachovány.`
+              : pendingConfirm?.kind === 'backup'
+                ? `Opravdu chcete smazat zálohu „${pendingConfirm.item.fileName}“?`
+                : pendingConfirm
+                  ? `Odstraní se až ${pendingConfirm.count} nepřipnutých buildů (aktivní verze ani běžící server nebudou smazány).`
+                  : ''
         }
-        confirmLabel={pendingConfirm?.kind === 'cleanupUnpinned' ? 'Vyčistit' : 'Smazat'}
+        confirmLabel={
+          pendingConfirm?.kind === 'cleanupUnpinned'
+            ? 'Vyčistit'
+            : pendingConfirm?.kind === 'uninstall'
+              ? 'Odinstalovat'
+              : 'Smazat'
+        }
         danger
         busy={confirmBusy}
         onConfirm={handleConfirmAction}

@@ -8,14 +8,15 @@ interface SidebarProps {
   friendMode: boolean;
 }
 
-const NAV_ITEMS: Array<{ id: TabId; label: string; icon: 'home' | 'versions' | 'backups' | 'settings' }> = [
+const NAV_ITEMS: Array<{ id: TabId; label: string; icon: 'home' | 'versions' | 'storage' | 'backups' | 'settings' }> = [
   { id: 'home', label: 'Hlavní', icon: 'home' },
   { id: 'versions', label: 'Knihovna verzí', icon: 'versions' },
+  { id: 'storage', label: 'Úložiště', icon: 'storage' },
   { id: 'backups', label: 'Savy & Zálohy', icon: 'backups' },
   { id: 'settings', label: 'Nastavení', icon: 'settings' },
 ];
 
-function NavIcon({ kind }: { kind: 'home' | 'versions' | 'backups' | 'settings' }) {
+function NavIcon({ kind }: { kind: 'home' | 'versions' | 'storage' | 'backups' | 'settings' }) {
   switch (kind) {
     case 'home':
       return (
@@ -29,6 +30,14 @@ function NavIcon({ kind }: { kind: 'home' | 'versions' | 'backups' | 'settings' 
           <path d="M4 7.5 12 3l8 4.5-8 4.5L4 7.5Z" />
           <path d="M4 12.5 12 17l8-4.5" />
           <path d="M4 17.5 12 22l8-4.5" />
+        </svg>
+      );
+    case 'storage':
+      return (
+        <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+          <ellipse cx="12" cy="6" rx="8" ry="3" />
+          <path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6" />
+          <path d="M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
         </svg>
       );
     case 'backups':
