@@ -24,7 +24,7 @@ interface StorageViewProps {
   onBuildBranch: (branch: string) => void;
   onClearGitCache: (mode: 'worktree' | 'all') => void;
   onOpenFolder: (
-    target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
+    target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'browserProfiles' | 'devRepo'
   ) => void;
 }
 
@@ -56,10 +56,16 @@ export function StorageView({
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const totalApp = storage.totalAppBytes ?? storage.versionsBytes + storage.gitCacheBytes;
+  const showGitCache = !config.friendMode && (config.developerMode ?? false);
+  const visibleGitBytes = showGitCache ? storage.gitCacheBytes : 0;
+  const totalApp =
+    storage.versionsBytes +
+    visibleGitBytes +
+    (storage.saveBackupsBytes ?? 0) +
+    (storage.browserProfilesBytes ?? 0);
   const denom = Math.max(totalApp, 1);
   const pctVersions = Math.round((storage.versionsBytes / denom) * 100);
-  const pctGit = Math.round((storage.gitCacheBytes / denom) * 100);
+  const pctGit = showGitCache ? Math.round((visibleGitBytes / denom) * 100) : 0;
   const pctBackups = Math.round(((storage.saveBackupsBytes ?? 0) / denom) * 100);
   const pctProfiles = Math.max(0, 100 - pctVersions - pctGit - pctBackups);
 
@@ -135,7 +141,7 @@ export function StorageView({
           aria-label="Rozložení místa na disku"
         >
           <div style={{ width: `${pctVersions}%`, background: 'var(--copper)' }} title={`Verze: ${formatBytes(storage.versionsBytes)}`} />
-          {!config.friendMode && (
+          {!config.friendMode && (config.developerMode ?? false) && (
             <div style={{ width: `${pctGit}%`, background: 'var(--sea)' }} title={`git-cache: ${formatBytes(storage.gitCacheBytes)}`} />
           )}
           <div style={{ width: `${pctBackups}%`, background: '#6fa88f' }} title={`Zálohy: ${formatBytes(storage.saveBackupsBytes ?? 0)}`} />
@@ -144,7 +150,7 @@ export function StorageView({
 
         <div className="inline-group" style={{ flexWrap: 'wrap', gap: '14px' }}>
           <span className="field-hint">● Verze: <strong>{formatBytes(storage.versionsBytes)}</strong></span>
-          {!config.friendMode && (
+          {!config.friendMode && (config.developerMode ?? false) && (
             <span className="field-hint">● git-cache: <strong>{formatBytes(storage.gitCacheBytes)}</strong></span>
           )}
           <span className="field-hint">● Zálohy savů: <strong>{formatBytes(storage.saveBackupsBytes ?? 0)}</strong></span>
@@ -251,7 +257,7 @@ export function StorageView({
         )}
       </section>
 
-      {!config.friendMode && (
+      {!config.friendMode && (config.developerMode ?? false) && (
         <section className="glass-card">
           <div className="card-header-row">
             <div>
@@ -301,7 +307,7 @@ export function StorageView({
                 <div className="list-row-sub"><span>Izolované profily prohlížeče a jejich localStorage.</span></div>
               </div>
               <div className="list-row-actions">
-                <button type="button" className="btn" onClick={() => onOpenFolder('isolatedProfile')}>Otevřít složku profilů</button>
+                <button type="button" className="btn" onClick={() => onOpenFolder('browserProfiles')}>Otevřít složku profilů</button>
               </div>
             </div>
           </div>

@@ -69,6 +69,8 @@ export const launcherApi = {
     invoke<UpdateCheckResult>('check_updates_cmd', { force }),
   buildBranchSnapshot: (branch: string) =>
     invoke<void>('build_branch_snapshot_cmd', { branch }),
+  buildTagSnapshot: (tag: string, releaseName: string, releaseNotes: string | null) =>
+    invoke<void>('build_tag_snapshot_cmd', { tag, releaseName, releaseNotes }),
   startServerOnly: () => invoke<ServerStatus>('start_server_only'),
   stopServer: () => invoke<ServerStatus>('stop_server'),
   launchGame: () => invoke<BrowserLaunchResult>('launch_game'),
@@ -123,7 +125,7 @@ export const launcherApi = {
   importConfig: (sourcePath: string) =>
     invoke<LauncherConfig>('import_config_cmd', { sourcePath }),
   openFolder: (
-    target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
+    target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'browserProfiles' | 'devRepo'
   ) => invoke<void>('open_folder', { target }),
   openReleaseUrl: (url: string) => invoke<void>('open_release_url', { url }),
   getHeroBackdrop: () => invoke<string | null>('get_hero_backdrop'),

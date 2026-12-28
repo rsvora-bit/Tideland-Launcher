@@ -36,6 +36,7 @@ interface VersionsViewProps {
   onBuildBranch: (branch: string) => void;
   onToggleTrackBranch: (branch: string) => void;
   onDownloadRelease: (release: GithubReleaseInfo) => void;
+  onBuildTag: (release: GithubReleaseInfo) => void;
   onOpenReleaseUrl: (url: string) => void;
   onOpenVersionsFolder: () => void;
 }
@@ -64,6 +65,7 @@ export function VersionsView({
   onBuildBranch,
   onToggleTrackBranch,
   onDownloadRelease,
+  onBuildTag,
   onOpenReleaseUrl,
   onOpenVersionsFolder,
 }: VersionsViewProps) {
@@ -234,7 +236,7 @@ export function VersionsView({
                       {info && !info.updateAvailable && (
                         <span className="badge badge-success">Aktuální</span>
                       )}
-                      {info?.ciStatus && (
+                      {info?.ciStatus && (config.developerMode ?? false) && (
                         <span
                           className={`badge ${
                             info.ciStatus.state === 'success'
@@ -261,7 +263,7 @@ export function VersionsView({
                     </div>
                   </div>
                   <div className="list-row-actions">
-                    {!config.friendMode && (
+                    {!config.friendMode && (config.developerMode ?? false) && (
                       <button
                         type="button"
                         className={`btn ${isTracked ? 'btn-sea' : ''}`}
@@ -407,7 +409,13 @@ export function VersionsView({
                         <span>Velikost: {formatBytes(ver.sizeBytes)}</span>
                         <span>Nainstalováno: {ver.installedAt}</span>
                         {ver.lastPlayedAt && (
-                          <span>Hráno: {ver.lastPlayedAt} ({ver.playCount ?? 0}×)</span>
+                          <span>
+                            Hráno: {ver.lastPlayedAt} ({ver.playCount ?? 0}×
+                            {(ver.playtimeSeconds ?? 0) > 0
+                              ? `, ${Math.floor((ver.playtimeSeconds ?? 0) / 3600)} h ${Math.floor(((ver.playtimeSeconds ?? 0) % 3600) / 60)} m`
+                              : ''}
+                            )
+                          </span>
                         )}
                         {ver.note && <span>Poznámka: {ver.note}</span>}
                         {ver.commitMessage && (
@@ -435,6 +443,10 @@ export function VersionsView({
                             setEditingId(ver.id);
                             setEditLabel(ver.customLabel ?? '');
                             setEditNote(ver.note ?? '');
+                            setPortDrafts((prev) => ({
+                              ...prev,
+                              [ver.id]: customPort ? String(customPort) : '',
+                            }));
                           }
                         }}
                       >
@@ -455,13 +467,15 @@ export function VersionsView({
                       >
                         {isActive ? 'Vybráno' : 'Použít'}
                       </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => onCreateShortcut(ver)}
-                      >
-                        Zástupce na plochu
-                      </button>
+                      {(config.developerMode ?? false) && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => onCreateShortcut(ver)}
+                        >
+                          Zástupce na plochu
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn"
@@ -674,14 +688,16 @@ export function VersionsView({
                           {isInstalledActive ? 'Aktivní' : 'Použít'}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => onOpenReleaseUrl(rel.htmlUrl)}
-                      >
-                        Otevřít na GitHubu
-                      </button>
-                      {rel.zipAsset && (
+                      {(config.developerMode ?? false) && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => onOpenReleaseUrl(rel.htmlUrl)}
+                        >
+                          Otevřít na GitHubu
+                        </button>
+                      )}
+                      {rel.zipAsset ? (
                         <button
                           type="button"
                           className="btn btn-sea"
@@ -692,7 +708,17 @@ export function VersionsView({
                             ? downloadProgress.percent !== null
                               ? `${downloadProgress.percent} %`
                               : 'Stahuji…'
-                            : 'Stáhnout .zip'}
+                            : 'Stáhnout'}
+                        </button>
+                      ) : !rel.installedVersionId && (
+                        <button
+                          type="button"
+                          className="btn btn-sea"
+                          disabled={buildRunning}
+                          title="Sestaví se automaticky z tagu"
+                          onClick={() => onBuildTag(rel)}
+                        >
+                          Nainstalovat
                         </button>
                       )}
                     </div>

@@ -41,10 +41,9 @@ const DEFAULT_CONFIG: LauncherConfig = {
   autoTrackLatestDev: true,
   perChannelPort: false,
   friendMode: false,
-  autoActivateUpdatedBuild: true,
-  replaceSameCommitSlot: true,
-  lastNpmCiSec: null,
-  lastNpmBuildSec: null,
+  minimizeToTrayOnClose: false,
+  notifyOnBuildComplete: true,
+  developerMode: false,
 };
 
 type PendingConfirm =
@@ -152,14 +151,19 @@ export function App() {
           setBanner({ kind: 'warn', text: res.releasesError });
         } else if (pendingBranches.length > 0) {
           const names = pendingBranches.map((b) => b.branch).join(', ');
-          const totalCommits = pendingBranches.reduce(
-            (sum, b) => sum + (b.commitsAhead ?? b.newCommits.length),
-            0
-          );
-          const commitSuffix = totalCommits > 0 ? ` (+${totalCommits} commitů)` : '';
+          const installedAhead = pendingBranches
+            .filter((b) => !b.notInstalledYet)
+            .reduce((sum, b) => sum + (b.commitsAhead ?? b.newCommits.length), 0);
+          const hasUninstalled = pendingBranches.some((b) => b.notInstalledYet);
+          const suffix =
+            installedAhead > 0
+              ? ` (+${installedAhead} commitů)`
+              : hasUninstalled
+                ? ' (zatím nesestaveno)'
+                : '';
           setBanner({
             kind: 'warn',
-            text: `Dostupná aktualizace pro ${names}${commitSuffix}`,
+            text: `Dostupná aktualizace pro ${names}${suffix}`,
           });
         } else {
           setBanner({
@@ -276,6 +280,9 @@ export function App() {
     try {
       const saved = await launcherApi.updateConfig(next);
       setSnapshot((prev) => (prev ? { ...prev, config: saved } : prev));
+      if (activeTab === 'benchmarks' && (saved.friendMode || !(saved.developerMode ?? false))) {
+        setActiveTab('home');
+      }
       await loadSnapshot({ silent: true });
       setBanner({ kind: 'success', text: 'Nastavení bylo uloženo.' });
     } catch (err) {
@@ -362,22 +369,18 @@ export function App() {
     }
   };
 
-  const handleCancelBuild = async () => {
+  const handleBuildTag = async (rel: GithubReleaseInfo) => {
     try {
-      await launcherApi.cancelBuild();
+      setBanner(null);
+      await launcherApi.buildTagSnapshot(rel.tagName, rel.name, rel.body || null);
     } catch (err) {
       showError(err);
     }
   };
 
-  const handleStartServerOnly = async () => {
+  const handleCancelBuild = async () => {
     try {
-      const status = await launcherApi.startServerOnly();
-      setSnapshot((prev) => (prev ? { ...prev, server: status } : prev));
-      setBanner({
-        kind: 'success',
-        text: `HTTP server běží na ${status.url ?? '127.0.0.1'}.`,
-      });
+      await launcherApi.cancelBuild();
     } catch (err) {
       showError(err);
     }
@@ -676,7 +679,7 @@ export function App() {
   };
 
   const handleOpenFolder = async (
-    target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
+    target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'browserProfiles' | 'devRepo'
   ) => {
     try {
       await launcherApi.openFolder(target);
@@ -778,6 +781,7 @@ export function App() {
         server={server}
         effectivePort={effectivePort}
         friendMode={config.friendMode}
+        developerMode={config.developerMode ?? false}
       />
 
       <main className="workspace-column">
@@ -798,7 +802,6 @@ export function App() {
               loading={loading}
               error={loadError}
               config={config}
-              effectivePort={effectivePort}
               server={server}
               devStatus={devStatus}
               versions={snapshot?.versions ?? []}
@@ -808,15 +811,9 @@ export function App() {
               buildRunning={buildRunning}
               buildStatus={buildStatus}
               onSelectSource={handleSelectSource}
-              onPickDevRepo={handlePickDevRepo}
-              onBuildDev={handleBuildDev}
-              onCancelBuild={handleCancelBuild}
               onCheckUpdates={() => void handleCheckUpdates(true)}
               onBuildBranch={handleBuildBranch}
-              onStartServerOnly={handleStartServerOnly}
-              onStopServer={handleStopServer}
               onGoToVersions={() => setActiveTab('versions')}
-              onGoToSettings={() => setActiveTab('settings')}
               onOpenReleaseUrl={handleOpenReleaseUrl}
               onRetry={() => void loadSnapshot()}
             />
@@ -861,6 +858,7 @@ export function App() {
               onBuildBranch={handleBuildBranch}
               onToggleTrackBranch={handleToggleTrackBranch}
               onDownloadRelease={handleDownloadRelease}
+              onBuildTag={(rel) => void handleBuildTag(rel)}
               onOpenReleaseUrl={handleOpenReleaseUrl}
               onOpenVersionsFolder={() => handleOpenFolder('versions')}
             />
@@ -970,6 +968,16 @@ export function App() {
           server={server}
           devStatus={devStatus}
           activeVersionExists={activeVersionExists}
+          updateAvailableBranch={
+            (() => {
+              const av = (snapshot?.versions ?? []).find(
+                (v) => `version:${v.id}` === config.activeSource
+              );
+              if (!av?.branch) return null;
+              const u = updates?.branchUpdates.find((b) => b.branch === av.branch);
+              return u?.updateAvailable ? u.branch : null;
+            })()
+          }
           buildRunning={buildRunning}
           buildStatus={buildStatus}
           downloadProgress={downloadProgress}
@@ -980,7 +988,8 @@ export function App() {
           onToggleLogs={() => setLogsOpen((o) => !o)}
           onSwitchProfileMode={handleSwitchProfileMode}
           onPlay={handlePlay}
-          onBuildDev={handleBuildDev}
+          onInstall={() => setActiveTab('versions')}
+          onUpdateBranch={handleBuildBranch}
           onCancelBuild={handleCancelBuild}
           onStopServer={handleStopServer}
         />

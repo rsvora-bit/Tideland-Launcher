@@ -33,3 +33,13 @@ test('parses varied JSON benchmark shapes and compares FPS vs ms directions', ()
   assert.equal(p95?.pctDiff, -25);
   assert.equal(p95?.improved, true);
 });
+
+test('parses nested summary/gpu objects and handles null values', () => {
+  const nested = parseBenchmarkMetrics({
+    summary: { avgFps: 90 },
+    gpu: { gpuMs: 7.5 },
+  });
+  assert.equal(nested.avgFps, 90);
+  assert.equal(nested.gpuMs, 7.5);
+  assert.equal(nested.onePercentLow, null);
+});

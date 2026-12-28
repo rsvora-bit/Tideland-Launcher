@@ -6,6 +6,7 @@ interface SidebarProps {
   server: ServerStatus;
   effectivePort: number;
   friendMode: boolean;
+  developerMode: boolean;
 }
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: 'home' | 'versions' | 'storage' | 'benchmarks' | 'backups' | 'settings' }> = [
@@ -71,6 +72,7 @@ export function Sidebar({
   server,
   effectivePort,
   friendMode,
+  developerMode,
 }: SidebarProps) {
   return (
     <aside className="sidebar" aria-label="Hlavní navigace">
@@ -84,7 +86,7 @@ export function Sidebar({
         </div>
         <div className="brand-text">
           <span className="brand-wordmark">TIDELAND</span>
-          <span className="brand-badge">LAUNCHER v0.3.0</span>
+          <span className="brand-badge">LAUNCHER v0.3.1</span>
         </div>
       </div>
 
@@ -97,7 +99,7 @@ export function Sidebar({
       )}
 
       <nav className="sidebar-nav">
-        {NAV_ITEMS.filter((item) => !(friendMode && item.id === 'benchmarks')).map((item) => (
+        {NAV_ITEMS.filter((item) => !((friendMode || !developerMode) && item.id === 'benchmarks')).map((item) => (
           <button
             key={item.id}
             type="button"

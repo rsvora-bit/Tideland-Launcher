@@ -45,6 +45,7 @@ export interface LauncherConfig {
   versionProfiles?: Record<string, string>;
   minimizeToTrayOnClose?: boolean;
   notifyOnBuildComplete?: boolean;
+  developerMode?: boolean;
 }
 
 export interface ServerStatus {
@@ -85,6 +86,7 @@ export interface InstalledVersion {
   branch: string | null;
   commitSha: string | null;
   commitMessage: string | null;
+  commitDate?: string | null;
   pinned: boolean;
   releaseNotes: string | null;
   changelogSnapshot: string | null;

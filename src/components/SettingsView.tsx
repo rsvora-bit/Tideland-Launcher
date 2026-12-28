@@ -119,6 +119,23 @@ export function SettingsView({
           <h2 className="card-title">Režim použití</h2>
         </div>
 
+        <div className="toggle-row" style={{ marginBottom: '12px' }}>
+          <div>
+            <div className="field-label">Režim vývojáře (zobrazit pokročilé info)</div>
+            <div className="field-hint">
+              Zobrazí logy, commit hashe, CI stav, správu git-cache, lokální dev složku,
+              porty/profily pro jednotlivé sloty a záložku Benchmarky.
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            aria-label="Režim vývojáře"
+            className="toggle-checkbox"
+            checked={config.developerMode ?? false}
+            onChange={(e) => commitConfig({ developerMode: e.target.checked })}
+          />
+        </div>
+
         <div className="toggle-row">
           <div>
             <div className="field-label">Režim pro kamaráda (zjednodušené rozhraní)</div>
@@ -182,7 +199,7 @@ export function SettingsView({
             </span>
           </div>
 
-          {!config.friendMode && (
+          {!config.friendMode && (config.developerMode ?? false) && (
             <div className="toggle-row" style={{ marginTop: '12px' }}>
               <div>
                 <div className="field-label">
@@ -225,22 +242,24 @@ export function SettingsView({
             />
           </div>
 
-          <div className="toggle-row" style={{ marginTop: '12px' }}>
-            <div>
-              <div className="field-label">Nahrazovat nepřipnutý slot stejného commitu</div>
-              <div className="field-hint">
-                Při přestavění stejné větve a commitu atomicky nahradí stávající nepřipnutý slot
-                místo vytváření kopií (-2).
+          {(config.developerMode ?? false) && (
+            <div className="toggle-row" style={{ marginTop: '12px' }}>
+              <div>
+                <div className="field-label">Nahrazovat nepřipnutý slot stejného commitu</div>
+                <div className="field-hint">
+                  Při přestavění stejné větve a commitu atomicky nahradí stávající nepřipnutý slot
+                  místo vytváření kopií (-2).
+                </div>
               </div>
+              <input
+                type="checkbox"
+                aria-label="Nahrazovat nepřipnutý slot stejného commitu"
+                className="toggle-checkbox"
+                checked={config.replaceSameCommitSlot ?? true}
+                onChange={(e) => commitConfig({ replaceSameCommitSlot: e.target.checked })}
+              />
             </div>
-            <input
-              type="checkbox"
-              aria-label="Nahrazovat nepřipnutý slot stejného commitu"
-              className="toggle-checkbox"
-              checked={config.replaceSameCommitSlot ?? true}
-              onChange={(e) => commitConfig({ replaceSameCommitSlot: e.target.checked })}
-            />
-          </div>
+          )}
 
           <div className="toggle-row" style={{ marginTop: '12px' }}>
             <div>
@@ -462,7 +481,7 @@ export function SettingsView({
         </section>
       </div>
 
-      {!config.friendMode && (
+      {!config.friendMode && (config.developerMode ?? false) && (
         <>
           <section className="glass-card">
             <div className="card-header-row">

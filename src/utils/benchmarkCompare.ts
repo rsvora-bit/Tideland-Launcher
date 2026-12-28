@@ -45,10 +45,24 @@ function pickString(obj: Record<string, unknown>, keys: string[]): string | null
 }
 
 export function parseBenchmarkMetrics(raw: unknown): ParsedBenchmark {
-  const obj =
+  const root =
     raw && typeof raw === 'object' && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : {};
+  const sub = (k: string): Record<string, unknown> => {
+    const v = root[k];
+    return v && typeof v === 'object' && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : {};
+  };
+  const obj: Record<string, unknown> = {
+    ...sub('summary'),
+    ...sub('metrics'),
+    ...sub('frameTime'),
+    ...sub('gpu'),
+    ...sub('cpu'),
+    ...root,
+  };
 
   return {
     avgFps: pickNumber(obj, ['avgFps', 'fpsAvg', 'fps']),

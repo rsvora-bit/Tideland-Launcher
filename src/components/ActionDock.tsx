@@ -16,6 +16,7 @@ interface ActionDockProps {
   server: ServerStatus;
   devStatus: DevRepoStatus;
   activeVersionExists: boolean;
+  updateAvailableBranch: string | null;
   buildRunning: boolean;
   buildStatus: BuildStatusEvent | null;
   downloadProgress: DownloadProgressEvent | null;
@@ -26,7 +27,8 @@ interface ActionDockProps {
   onToggleLogs: () => void;
   onSwitchProfileMode: (mode: ProfileMode) => void;
   onPlay: () => void;
-  onBuildDev: () => void;
+  onInstall: () => void;
+  onUpdateBranch: (branch: string) => void;
   onCancelBuild: () => void;
   onStopServer: () => void;
 }
@@ -38,6 +40,7 @@ export function ActionDock({
   server,
   devStatus,
   activeVersionExists,
+  updateAvailableBranch,
   buildRunning,
   buildStatus,
   downloadProgress,
@@ -48,7 +51,8 @@ export function ActionDock({
   onToggleLogs,
   onSwitchProfileMode,
   onPlay,
-  onBuildDev,
+  onInstall,
+  onUpdateBranch,
   onCancelBuild,
   onStopServer,
 }: ActionDockProps) {
@@ -67,24 +71,11 @@ export function ActionDock({
     return () => window.clearInterval(timer);
   }, [buildRunning, buildStatus?.startedAtMs]);
 
-  const devBlockedByFriendMode = config.activeSource === 'dev' && config.friendMode;
-  const needsDevBuild =
-    !config.friendMode &&
-    config.activeSource === 'dev' &&
-    devStatus.valid &&
-    !devStatus.distReady;
-
-  const playDisabledReason = devBlockedByFriendMode
-    ? 'V režimu pro kamaráda nelze spouštět lokální dev repozitář. Vyberte nainstalovanou verzi.'
-    : config.activeSource === 'dev'
-      ? !devStatus.configured
-        ? 'Nejprve vyberte složku dev repozitáře Tideland v Nastavení nebo na Hlavní obrazovce.'
-        : !devStatus.valid
-          ? devStatus.validationError ?? 'Vybraná složka dev repozitáře není platná.'
-          : null
-      : !activeVersionExists
-        ? 'Vybraná verze hry v knihovně chybí. Vyberte jiný kanál.'
-        : null;
+  const devMode = config.developerMode ?? false;
+  const isReady =
+    config.activeSource === 'dev'
+      ? !config.friendMode && devStatus.valid && devStatus.distReady
+      : activeVersionExists;
 
   const systemProfileLabel =
     config.browserChoice === 'chrome'
@@ -105,32 +96,23 @@ export function ActionDock({
   return (
     <footer className="action-dock">
       <div className="dock-left">
-        <button
-          type="button"
-          className="btn"
-          title="Přepnout režim profilu prohlížeče"
-          onClick={() => onSwitchProfileMode(nextProfile)}
-        >
-          <span>Profil:</span>
-          <strong style={{ color: 'var(--sea)' }}>
-            {config.profileMode === 'system' ? systemProfileLabel : 'Oddělený profil'}
-          </strong>
-        </button>
-
-        <span className="badge badge-sea" title="Lokální port pro localStorage savy">
-          127.0.0.1:{effectivePort}
-        </span>
-
-        {!config.friendMode && config.benchmarkUnboundedFps && (
-          <span className="badge badge-warn" title="Benchmark režim: --disable-frame-rate-limit">
-            FPS bez limitu
-          </span>
-        )}
-
-        {!config.friendMode && config.benchmarkDisableVsync && (
-          <span className="badge badge-warn" title="Benchmark režim: --disable-gpu-vsync">
-            VSync vypnut
-          </span>
+        {devMode && (
+          <>
+            <button
+              type="button"
+              className="btn"
+              title="Přepnout režim profilu prohlížeče"
+              onClick={() => onSwitchProfileMode(nextProfile)}
+            >
+              <span>Profil:</span>
+              <strong style={{ color: 'var(--sea)' }}>
+                {config.profileMode === 'system' ? systemProfileLabel : 'Oddělený profil'}
+              </strong>
+            </button>
+            <span className="badge badge-sea" title="Lokální port pro localStorage savy">
+              127.0.0.1:{effectivePort}
+            </span>
+          </>
         )}
 
         {buildRunning && (
@@ -189,38 +171,52 @@ export function ActionDock({
       </div>
 
       <div className="dock-right">
-        <button
-          type="button"
-          className={`btn ${logsOpen ? 'btn-sea' : ''}`}
-          onClick={onToggleLogs}
-        >
-          <span>Logy ({totalLogCount})</span>
-          {errorLogCount > 0 && <span className="badge badge-error">{errorLogCount}</span>}
-        </button>
-
-        {server.running && (
-          <button type="button" className="btn btn-danger" onClick={onStopServer}>
-            Zastavit server
+        {(devMode || errorLogCount > 0) && (
+          <button
+            type="button"
+            className={`btn ${logsOpen ? 'btn-sea' : ''}`}
+            onClick={onToggleLogs}
+          >
+            <span>Logy ({totalLogCount})</span>
+            {errorLogCount > 0 && <span className="badge badge-error">{errorLogCount}</span>}
           </button>
         )}
 
         {buildRunning ? (
           <button type="button" className="btn-play is-stop" onClick={onCancelBuild}>
-            Zrušit build
+            ZRUŠIT
           </button>
-        ) : needsDevBuild ? (
-          <button type="button" className="btn-play" onClick={onBuildDev}>
-            SESTAVIT
+        ) : server.running ? (
+          <>
+            <button type="button" className="btn" onClick={onPlay}>
+              Otevřít hru
+            </button>
+            <button type="button" className="btn-play is-stop" onClick={onStopServer}>
+              VYPNOUT
+            </button>
+          </>
+        ) : !isReady ? (
+          <button type="button" className="btn-play" onClick={onInstall}>
+            NAINSTALOVAT
           </button>
+        ) : updateAvailableBranch ? (
+          <>
+            <button type="button" className="btn" disabled={launching} onClick={onPlay}>
+              Hrát bez aktualizace
+            </button>
+            <button
+              type="button"
+              className="btn-play"
+              onClick={() => onUpdateBranch(updateAvailableBranch)}
+            >
+              AKTUALIZOVAT
+            </button>
+          </>
         ) : (
           <button
             type="button"
             className="btn-play"
-            disabled={launching || playDisabledReason !== null}
-            title={
-              playDisabledReason ??
-              'Spustit lokální server a otevřít hru v prohlížeči (--app)'
-            }
+            disabled={launching}
             onClick={onPlay}
           >
             {launching ? 'SPOUŠTÍM…' : 'HRÁT'}
