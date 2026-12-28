@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use tokio::io::AsyncWriteExt;
 use url::Url;
 use zip::ZipArchive;
 
@@ -17,7 +18,7 @@ const MAX_ZIP_TOTAL_BYTES: u64 = 1_073_741_824; // 1 GiB
 const MAX_ZIP_SINGLE_FILE_BYTES: u64 = 268_435_456; // 256 MiB
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/rsvora-bit/Tideland/releases?per_page=15";
-pub const LAUNCHER_USER_AGENT: &str = "Tideland-Launcher/0.2.0";
+pub const LAUNCHER_USER_AGENT: &str = concat!("Tideland-Launcher/", env!("CARGO_PKG_VERSION"));
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -195,6 +196,9 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
         if let Ok(raw) = fs::read_to_string(&meta_path) {
             let clean_raw = raw.trim_start_matches('\u{FEFF}');
             if let Ok(meta) = serde_json::from_str::<VersionMetadataFile>(clean_raw) {
+                if meta.id != dir_name {
+                    continue;
+                }
                 list.push(InstalledVersion {
                     id: meta.id,
                     name: meta.name,
@@ -430,7 +434,15 @@ fn write_version_meta_atomic(
         .map_err(|err| AppError::io("Nepodařilo se serializovat meta.json verze.", err))?;
     let meta_tmp = version_dir.join(format!("meta.json.tmp.{}", next_unique_tag()));
     let meta_final = version_dir.join("meta.json");
-    fs::write(&meta_tmp, meta_json.as_bytes())
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&meta_tmp)?;
+        f.write_all(meta_json.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+
+    write_res
         .and_then(|_| fs::rename(&meta_tmp, &meta_final))
         .map_err(|err| {
             let _ = fs::remove_file(&meta_tmp);
@@ -513,10 +525,7 @@ pub fn cleanup_unpinned_versions(
     })
 }
 
-pub fn storage_usage_stats(versions_root: &Path, git_cache_dir: &Path) -> StorageUsageStats {
-    let installed = list_installed_versions(versions_root).unwrap_or_default();
-    let version_count = installed.len();
-    let unpinned_deletable_count = installed.iter().filter(|v| !v.pinned).count();
+pub fn compute_storage_sizes(versions_root: &Path, git_cache_dir: &Path) -> (u64, u64) {
     let versions_bytes = if versions_root.is_dir() {
         compute_dir_size(versions_root).unwrap_or(0)
     } else {
@@ -527,6 +536,20 @@ pub fn storage_usage_stats(versions_root: &Path, git_cache_dir: &Path) -> Storag
     } else {
         0
     };
+    (versions_bytes, git_cache_bytes)
+}
+
+pub fn build_storage_usage_stats(
+    installed: &[InstalledVersion],
+    active_source: &str,
+    versions_bytes: u64,
+    git_cache_bytes: u64,
+) -> StorageUsageStats {
+    let version_count = installed.len();
+    let unpinned_deletable_count = installed
+        .iter()
+        .filter(|v| !v.pinned && active_source != format!("version:{}", v.id))
+        .count();
 
     StorageUsageStats {
         versions_bytes,
@@ -534,6 +557,17 @@ pub fn storage_usage_stats(versions_root: &Path, git_cache_dir: &Path) -> Storag
         version_count,
         unpinned_deletable_count,
     }
+}
+
+#[cfg(test)]
+pub fn storage_usage_stats(
+    versions_root: &Path,
+    git_cache_dir: &Path,
+    active_source: &str,
+) -> StorageUsageStats {
+    let installed = list_installed_versions(versions_root).unwrap_or_default();
+    let (versions_bytes, git_cache_bytes) = compute_storage_sizes(versions_root, git_cache_dir);
+    build_storage_usage_stats(&installed, active_source, versions_bytes, git_cache_bytes)
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), AppError> {
@@ -783,11 +817,29 @@ pub fn validate_github_download_url(raw_url: &str) -> Result<Url, AppError> {
         ));
     }
 
-    let host = parsed.host_str().unwrap_or("");
-    if host != "github.com" && host != "api.github.com" {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(AppError::invalid_input(
-            "Stahování buildu je povoleno pouze z domény github.com nebo api.github.com.",
-            format!("Rejected host: {host}"),
+            "URL adresa pro stažení nesmí obsahovat přihlašovací údaje.",
+            "URL contains credentials",
+        ));
+    }
+
+    let path = parsed.path();
+    let allowed_path = match parsed.host_str().unwrap_or("") {
+        "github.com" => path.starts_with("/rsvora-bit/Tideland/"),
+        "api.github.com" => path.starts_with("/repos/rsvora-bit/Tideland/"),
+        other => {
+            return Err(AppError::invalid_input(
+                "Stahování buildu je povoleno pouze z domény github.com nebo api.github.com.",
+                format!("Rejected host: {other}"),
+            ));
+        }
+    };
+
+    if !allowed_path {
+        return Err(AppError::invalid_input(
+            "Stahování buildu je povoleno výhradně z repozitáře rsvora-bit/Tideland.",
+            format!("Rejected path: {path}"),
         ));
     }
 
@@ -805,14 +857,11 @@ fn is_allowed_github_redirect_host(host: &str) -> bool {
 pub async fn fetch_github_releases(
     installed: &[InstalledVersion],
 ) -> Result<Vec<GithubReleaseInfo>, AppError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent(LAUNCHER_USER_AGENT)
-        .build()
-        .map_err(|err| AppError::network("Nepodařilo se inicializovat HTTP klienta.", err.to_string()))?;
+    let client = crate::branches::shared_http_client()?;
 
     let resp = client
         .get(GITHUB_RELEASES_URL)
+        .timeout(Duration::from_secs(10))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -937,10 +986,11 @@ pub async fn download_github_release_asset(
 
     let total_bytes = resp.content_length();
     let tmp_zip = versions_root.join(format!(".tmp-dl-{}.zip", next_unique_tag()));
-    let _ = fs::remove_file(&tmp_zip);
+    let _ = tokio::fs::remove_file(&tmp_zip).await;
 
     let download_res: Result<u64, AppError> = async {
-        let mut out = fs::File::create(&tmp_zip)
+        let mut out = tokio::fs::File::create(&tmp_zip)
+            .await
             .map_err(|err| AppError::io("Nepodařilo se vytvořit dočasný soubor pro stažení.", err))?;
         let mut downloaded: u64 = 0;
         let mut stream = resp.bytes_stream();
@@ -959,6 +1009,7 @@ pub async fn download_github_release_asset(
                 ));
             }
             out.write_all(&chunk)
+                .await
                 .map_err(|err| AppError::io("Nepodařilo se zapsat stažená data na disk.", err))?;
 
             let percent = total_bytes
@@ -982,7 +1033,11 @@ pub async fn download_github_release_asset(
             }
         }
 
+        out.flush()
+            .await
+            .map_err(|err| AppError::io("Nepodařilo se zapsat dočasný .zip soubor.", err))?;
         out.sync_all()
+            .await
             .map_err(|err| AppError::io("Nepodařilo se uložit stažený .zip soubor.", err))?;
         Ok(downloaded)
     }
@@ -991,7 +1046,7 @@ pub async fn download_github_release_asset(
     let downloaded_bytes = match download_res {
         Ok(n) => n,
         Err(err) => {
-            let _ = fs::remove_file(&tmp_zip);
+            let _ = tokio::fs::remove_file(&tmp_zip).await;
             return Err(err);
         }
     };
@@ -1093,11 +1148,18 @@ fn compute_dir_size(dir: &Path) -> Result<u64, AppError> {
         for entry_res in entries {
             let entry = entry_res
                 .map_err(|err| AppError::io("Chyba při čtení složky buildu.", err))?;
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if let Ok(meta) = entry.metadata() {
-                total = total.saturating_add(meta.len());
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                if let Ok(meta) = entry.metadata() {
+                    total = total.saturating_add(meta.len());
+                }
             }
         }
     }
@@ -1263,10 +1325,65 @@ mod tests {
         )
         .is_ok());
         assert!(validate_github_download_url(
+            "https://api.github.com/repos/rsvora-bit/Tideland/releases/assets/12345"
+        )
+        .is_ok());
+        assert!(validate_github_download_url(
             "http://github.com/rsvora-bit/Tideland/releases/download/v0.20.0/dist.zip"
         )
         .is_err());
         assert!(validate_github_download_url("https://evil.example.com/dist.zip").is_err());
+        assert!(validate_github_download_url(
+            "https://github.com/other-user/OtherRepo/releases/download/v1.0/dist.zip"
+        )
+        .is_err());
+        assert!(validate_github_download_url(
+            "https://github.com/rsvora-bit/TidelandEvil/releases/download/v1.0/dist.zip"
+        )
+        .is_err());
+        assert!(validate_github_download_url(
+            "https://user:secret@github.com/rsvora-bit/Tideland/releases/download/v0.20.0/dist.zip"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn skips_meta_json_whose_id_mismatches_directory_name_and_excludes_active_from_unpinned_count() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let bad_dir = versions_root.join("folder-a");
+        fs::create_dir_all(bad_dir.join("dist")).expect("mkdir");
+        fs::write(bad_dir.join("dist").join("index.html"), "<html>bad</html>").expect("html");
+        fs::write(
+            bad_dir.join("meta.json"),
+            r#"{"id":"other-id","name":"Mismatch","version":"0.20.0","source":"zip","installedAt":"2026-12-28 12:00:00","sizeBytes":10}"#,
+        )
+        .expect("meta");
+
+        let zip_ok = dir.path().join("ok.zip");
+        write_test_zip(&zip_ok, &[("index.html", b"<html>ok</html>")]);
+        let installed = import_zip_build(
+            &zip_ok,
+            &versions_root,
+            Some("ok-ver".to_string()),
+            Some("0.20.0".to_string()),
+            VersionSource::Zip,
+            None,
+            None,
+            None,
+        )
+        .expect("import ok");
+
+        let list = list_installed_versions(&versions_root).expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, installed.id);
+
+        let stats_active =
+            storage_usage_stats(&versions_root, dir.path(), &format!("version:{}", installed.id));
+        assert_eq!(stats_active.unpinned_deletable_count, 0);
+
+        let stats_other = storage_usage_stats(&versions_root, dir.path(), "dev");
+        assert_eq!(stats_other.unpinned_deletable_count, 1);
     }
 
     #[test]

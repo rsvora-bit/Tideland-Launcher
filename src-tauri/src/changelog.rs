@@ -101,7 +101,7 @@ pub fn preview_release_notes(tag: &str, body: &str) -> StructuredChangelog {
     parsed
 }
 
-fn read_bounded_utf8_safe(path: &Path, limit: usize) -> Result<String, AppError> {
+pub(crate) fn read_bounded_utf8_safe(path: &Path, limit: usize) -> Result<String, AppError> {
     let file = fs::File::open(path)
         .map_err(|err| AppError::io("Nepodařilo se otevřít CHANGELOG.md.", err))?;
     let mut buf = Vec::with_capacity(limit.min(65_536));
@@ -283,13 +283,31 @@ fn refine_item_category(base: ChangelogCategory, text: &str) -> ChangelogCategor
     base
 }
 
-pub fn is_allowed_tideland_link(raw_url: &str) -> bool {
+pub(crate) fn is_allowed_tideland_github_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
     };
-    parsed.scheme() == "https"
-        && parsed.host_str() == Some("github.com")
-        && parsed.path().starts_with("/rsvora-bit/Tideland")
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("github.com")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return false;
+    }
+
+    let path = parsed.path();
+    let matches_repo = |prefix: &str| {
+        path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+
+    matches_repo("/rsvora-bit/Tideland") || matches_repo("/rsvora-bit/Tideland-Launcher")
+}
+
+pub fn is_allowed_tideland_link(raw_url: &str) -> bool {
+    is_allowed_tideland_github_url(raw_url)
 }
 
 pub fn tokenize_inline(input: &str) -> Vec<InlineToken> {
@@ -435,5 +453,34 @@ mod tests {
         assert_eq!(parsed.sections[0].items[2].category, ChangelogCategory::Fixed);
         assert_eq!(parsed.sections[0].items[3].category, ChangelogCategory::Perf);
         assert_eq!(parsed.sections[1].title, "v0.20.0 — World Overhaul");
+    }
+
+    #[test]
+    fn validates_github_repo_links_strictly() {
+        assert!(is_allowed_tideland_github_url(
+            "https://github.com/rsvora-bit/Tideland"
+        ));
+        assert!(is_allowed_tideland_github_url(
+            "https://github.com/rsvora-bit/Tideland/releases/tag/v0.20.0"
+        ));
+        assert!(is_allowed_tideland_github_url(
+            "https://github.com/rsvora-bit/Tideland-Launcher"
+        ));
+        assert!(is_allowed_tideland_github_url(
+            "https://github.com/rsvora-bit/Tideland-Launcher/releases/latest"
+        ));
+
+        assert!(!is_allowed_tideland_github_url(
+            "https://github.com/rsvora-bit/TidelandEvil"
+        ));
+        assert!(!is_allowed_tideland_github_url(
+            "https://github.com/rsvora-bit/TidelandEvil/releases"
+        ));
+        assert!(!is_allowed_tideland_github_url(
+            "https://user:pass@github.com/rsvora-bit/Tideland"
+        ));
+        assert!(!is_allowed_tideland_github_url(
+            "http://github.com/rsvora-bit/Tideland"
+        ));
     }
 }

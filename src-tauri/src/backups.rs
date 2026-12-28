@@ -2,13 +2,23 @@ use crate::error::AppError;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 const MAX_SAVE_JSON_BYTES: u64 = 20 * 1024 * 1024;
 static BACKUP_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+type BackupCacheMap = HashMap<PathBuf, (u64, u128, SaveBackupEntry)>;
+static BACKUP_METADATA_CACHE: OnceLock<Mutex<BackupCacheMap>> = OnceLock::new();
+
+fn backup_cache() -> &'static Mutex<BackupCacheMap> {
+    BACKUP_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +50,7 @@ pub fn list_backups(backups_root: &Path) -> Result<Vec<SaveBackupEntry>, AppErro
     let entries = fs::read_dir(backups_root)
         .map_err(|err| AppError::io("Nepodařilo se načíst složku záloh savů.", err))?;
 
+    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
     let mut result = Vec::new();
     for entry_res in entries {
         let entry = match entry_res {
@@ -58,9 +69,16 @@ pub fn list_backups(backups_root: &Path) -> Result<Vec<SaveBackupEntry>, AppErro
         if !is_json {
             continue;
         }
-        if let Ok(item) = inspect_backup_file(&path) {
+        seen_paths.insert(path.clone());
+        if let Ok(item) = inspect_backup_file_cached(&path) {
             result.push(item);
         }
+    }
+
+    if let Ok(mut guard) = backup_cache().lock() {
+        guard.retain(|cached_path, _| {
+            !cached_path.starts_with(backups_root) || seen_paths.contains(cached_path)
+        });
     }
 
     result.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
@@ -208,15 +226,51 @@ fn resolve_backup_path(backups_root: &Path, id: &str) -> Result<PathBuf, AppErro
     Ok(canon_target)
 }
 
+fn inspect_backup_file_cached(path: &Path) -> Result<SaveBackupEntry, AppError> {
+    let meta = fs::metadata(path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst metadata souboru zálohy.", err))?;
+    let size_bytes = meta.len();
+    let modified_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    if modified_nanos > 0 {
+        if let Ok(guard) = backup_cache().lock() {
+            if let Some((cached_size, cached_nanos, entry)) = guard.get(path) {
+                if *cached_size == size_bytes && *cached_nanos == modified_nanos {
+                    return Ok(entry.clone());
+                }
+            }
+        }
+    }
+
+    let entry = inspect_backup_file_with_meta(path, &meta)?;
+    if modified_nanos > 0 {
+        if let Ok(mut guard) = backup_cache().lock() {
+            guard.insert(path.to_path_buf(), (size_bytes, modified_nanos, entry.clone()));
+        }
+    }
+    Ok(entry)
+}
+
 fn inspect_backup_file(path: &Path) -> Result<SaveBackupEntry, AppError> {
+    let meta = fs::metadata(path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst metadata souboru zálohy.", err))?;
+    inspect_backup_file_with_meta(path, &meta)
+}
+
+fn inspect_backup_file_with_meta(
+    path: &Path,
+    meta: &fs::Metadata,
+) -> Result<SaveBackupEntry, AppError> {
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| AppError::invalid_input("Neplatný název souboru.", path.display().to_string()))?
         .to_string();
-
-    let meta = fs::metadata(path)
-        .map_err(|err| AppError::io("Nepodařilo se přečíst metadata souboru zálohy.", err))?;
     let modified_at = meta
         .modified()
         .ok()

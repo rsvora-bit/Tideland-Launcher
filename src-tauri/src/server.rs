@@ -70,6 +70,8 @@ impl ServerHandle {
 #[derive(Clone)]
 struct ServerState {
     canonical_root: Arc<PathBuf>,
+    port: u16,
+    source_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +132,7 @@ pub async fn start_server(
         }
     })?;
 
-    let router = build_router(canonical_root.clone());
+    let router = build_router(canonical_root.clone(), port, source_id.clone());
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
     let join_handle = tokio::spawn(async move {
@@ -151,14 +153,30 @@ pub async fn start_server(
     })
 }
 
-pub fn build_router(canonical_root: PathBuf) -> Router {
+pub fn build_router(canonical_root: PathBuf, port: u16, source_id: String) -> Router {
     let state = ServerState {
         canonical_root: Arc::new(canonical_root),
+        port,
+        source_id,
     };
     Router::new().fallback(serve_asset).with_state(state)
 }
 
+fn is_allowed_local_host(host_header: Option<&HeaderValue>, expected_port: u16) -> bool {
+    let Some(raw) = host_header.and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let expected_ip = format!("127.0.0.1:{expected_port}");
+    let expected_localhost = format!("localhost:{expected_port}");
+    let trimmed = raw.trim();
+    trimmed == expected_ip || trimmed.eq_ignore_ascii_case(&expected_localhost)
+}
+
 async fn serve_asset(State(state): State<ServerState>, req: Request<Body>) -> Response {
+    if !is_allowed_local_host(req.headers().get(header::HOST), state.port) {
+        return (StatusCode::FORBIDDEN, "403 Forbidden").into_response();
+    }
+
     let method = req.method().clone();
     if method != Method::GET && method != Method::HEAD {
         return (
@@ -208,7 +226,7 @@ async fn serve_asset(State(state): State<ServerState>, req: Request<Body>) -> Re
         .unwrap_or(false);
 
     let etag = if !is_html {
-        meta.as_ref().and_then(compute_etag)
+        meta.as_ref().and_then(|m| compute_etag(m, &state.source_id))
     } else {
         None
     };
@@ -353,7 +371,16 @@ fn has_file_extension(segment: &str) -> bool {
     segment.contains('.')
 }
 
-fn compute_etag(meta: &std::fs::Metadata) -> Option<String> {
+fn fnv1a_64(input: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in input {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn compute_etag(meta: &std::fs::Metadata, source_id: &str) -> Option<String> {
     let len = meta.len();
     let nanos = meta
         .modified()
@@ -361,7 +388,8 @@ fn compute_etag(meta: &std::fs::Metadata) -> Option<String> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    Some(format!("\"{len:x}-{nanos:x}\""))
+    let source_hash = fnv1a_64(source_id.as_bytes());
+    Some(format!("\"{len:x}-{nanos:x}-{source_hash:x}\""))
 }
 
 fn etag_matches(header_val: &str, expected: &str) -> bool {
@@ -590,5 +618,68 @@ mod tests {
         // Verify port was truly released immediately after stop()
         let rebound = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await;
         assert!(rebound.is_ok(), "Port must be released after server stop");
+    }
+
+    #[tokio::test]
+    async fn enforces_host_header_and_mixes_source_id_into_etag() {
+        let dir = tempdir().expect("tempdir");
+        let dist = dir.path().join("dist");
+        fs::create_dir_all(dist.join("assets")).expect("mkdir");
+        fs::write(dist.join("index.html"), "<html>v</html>").expect("write");
+        let asset = dist.join("assets").join("ship.glb");
+        fs::write(&asset, b"glb-bytes").expect("write asset");
+        let meta = fs::metadata(&asset).expect("meta");
+
+        let etag_a = compute_etag(&meta, "version:main-1").expect("etag a");
+        let etag_b = compute_etag(&meta, "version:dev-2").expect("etag b");
+        assert_ne!(etag_a, etag_b);
+
+        let port = find_free_port().await;
+        let handle = start_server(
+            dist,
+            port,
+            "version:main-1".to_string(),
+            "Main".to_string(),
+        )
+        .await
+        .expect("start_server");
+
+        {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect");
+            stream
+                .write_all(
+                    b"GET /assets/ship.glb HTTP/1.1\r\nHost: evil.example:4173\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write");
+            let mut raw = String::new();
+            stream.read_to_string(&mut raw).await.expect("read");
+            assert!(
+                raw.starts_with("HTTP/1.1 403"),
+                "Expected 403 Forbidden for non-localhost Host header, got: {raw}"
+            );
+
+            let mut local_stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect localhost");
+            local_stream
+                .write_all(
+                    format!("GET /assets/ship.glb HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .expect("write localhost");
+            let mut ok_raw = String::new();
+            local_stream.read_to_string(&mut ok_raw).await.expect("read localhost");
+            assert!(
+                ok_raw.starts_with("HTTP/1.1 200"),
+                "Expected 200 OK for localhost:<port>, got: {ok_raw}"
+            );
+        }
+
+        handle.stop().await;
     }
 }

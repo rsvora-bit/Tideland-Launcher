@@ -1,5 +1,5 @@
 use crate::config::{is_safe_branch_name, LauncherConfig};
-use crate::dev_mode::{ActiveBuildHandle, BuildStatusEvent};
+use crate::dev_mode::{stream_pipe_lossy, ActiveBuildHandle, BuildStatusEvent};
 use crate::error::AppError;
 use crate::platform;
 use crate::versions::{
@@ -13,12 +13,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
@@ -29,6 +28,29 @@ const RELEASES_CACHE_TTL: Duration = Duration::from_secs(180);
 const CI_CACHE_TTL: Duration = Duration::from_secs(300);
 const LAUNCHER_UPDATE_TTL: Duration = Duration::from_secs(600);
 const MAX_CHANGELOG_SNAPSHOT_BYTES: usize = 256 * 1024;
+const GIT_LS_REMOTE_TIMEOUT: Duration = Duration::from_secs(15);
+const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(120);
+const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+static SHARED_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+pub(crate) fn shared_http_client() -> Result<&'static reqwest::Client, AppError> {
+    let entry = SHARED_HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(10))
+            .user_agent(LAUNCHER_USER_AGENT)
+            .build()
+            .map_err(|err| err.to_string())
+    });
+    entry.as_ref().map_err(|msg| {
+        AppError::network(
+            "Nepodařilo se inicializovat sdíleného HTTP klienta.",
+            msg.clone(),
+        )
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,8 +150,8 @@ pub fn validate_branch_name(branch: &str) -> Result<&str, AppError> {
 
 pub fn check_git_available() -> Result<(), AppError> {
     let mut cmd = Command::new("git");
-    cmd.arg("--version");
-    platform::configure_hidden_std_command(&mut cmd);
+    cmd.arg("--version").stdin(Stdio::null());
+    platform::configure_git_std_command(&mut cmd);
     let output = cmd.output().map_err(|err| {
         AppError::not_found(
             "Git není v systému nainstalován. Pro práci s větvemi nainstalujte Git pro Windows, nebo používejte lokální .zip buildy a GitHub Releases.",
@@ -151,6 +173,9 @@ pub fn parse_ls_remote_heads(stdout: &str) -> Vec<RemoteBranchInfo> {
         let mut parts = line.split_whitespace();
         let Some(sha) = parts.next() else { continue };
         let Some(ref_name) = parts.next() else { continue };
+        if !is_safe_commit_sha(sha) {
+            continue;
+        }
         let Some(branch_name) = ref_name.strip_prefix("refs/heads/") else {
             continue;
         };
@@ -194,18 +219,98 @@ pub fn parse_git_log_oneline(stdout: &str, max_items: usize) -> Vec<BranchCommit
         .collect()
 }
 
+struct GitRawOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn read_all_pipe(mut pipe: impl Read) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let _ = pipe.read_to_end(&mut buf);
+    buf
+}
+
+fn run_command_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+    error_code: &'static str,
+    context_msg: &str,
+) -> Result<GitRawOutput, AppError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    platform::configure_git_std_command(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(|err| {
+        if error_code == "NETWORK_ERROR" {
+            AppError::network(context_msg, err.to_string())
+        } else {
+            AppError::io(context_msg, err)
+        }
+    })?;
+
+    let pid = child.id();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_handle = std::thread::spawn(move || stdout_pipe.map(read_all_pipe).unwrap_or_default());
+    let stderr_handle = std::thread::spawn(move || stderr_pipe.map(read_all_pipe).unwrap_or_default());
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = platform::kill_process_tree(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(AppError::new(
+                        "TIMEOUT",
+                        format!(
+                            "{context_msg} Operace překročila časový limit ({} s).",
+                            timeout.as_secs()
+                        ),
+                        format!("git command timed out after {}s", timeout.as_secs()),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(err) => {
+                let _ = platform::kill_process_tree(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(AppError::io(context_msg, err));
+            }
+        }
+    };
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+
+    Ok(GitRawOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 pub fn list_remote_branches() -> Result<Vec<RemoteBranchInfo>, AppError> {
     check_git_available()?;
     let mut cmd = Command::new("git");
     cmd.args(["ls-remote", "--heads", "--", TIDELAND_REMOTE_URL]);
-    platform::configure_hidden_std_command(&mut cmd);
 
-    let output = cmd.output().map_err(|err| {
-        AppError::network(
-            "Nepodařilo se načíst seznam větví z GitHubu (rsvora-bit/Tideland).",
-            err.to_string(),
-        )
-    })?;
+    let output = run_command_with_timeout(
+        cmd,
+        GIT_LS_REMOTE_TIMEOUT,
+        "NETWORK_ERROR",
+        "Nepodařilo se načíst seznam větví z GitHubu (rsvora-bit/Tideland).",
+    )?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -236,16 +341,22 @@ fn run_git_checked(
     args: &[&str],
     context_msg: &str,
 ) -> Result<String, AppError> {
+    run_git_checked_with_timeout(repo_dir, args, context_msg, GIT_LOCAL_TIMEOUT)
+}
+
+fn run_git_checked_with_timeout(
+    repo_dir: Option<&Path>,
+    args: &[&str],
+    context_msg: &str,
+    timeout: Duration,
+) -> Result<String, AppError> {
     let mut cmd = Command::new("git");
     if let Some(dir) = repo_dir {
         cmd.arg("-C").arg(dir);
     }
     cmd.args(args);
-    platform::configure_hidden_std_command(&mut cmd);
 
-    let output = cmd
-        .output()
-        .map_err(|err| AppError::io(context_msg, err))?;
+    let output = run_command_with_timeout(cmd, timeout, "GIT_ERROR", context_msg)?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -275,7 +386,7 @@ fn ensure_internal_repo_fetched(app_data_dir: &Path) -> Result<PathBuf, AppError
             let _ = fs::remove_dir_all(&repo_dir);
         }
         let repo_str = repo_dir.to_string_lossy().to_string();
-        run_git_checked(
+        run_git_checked_with_timeout(
             None,
             &[
                 "clone",
@@ -286,13 +397,15 @@ fn ensure_internal_repo_fetched(app_data_dir: &Path) -> Result<PathBuf, AppError
                 &repo_str,
             ],
             "Nepodařilo se vytvořit interní git cache pro Tideland.",
+            GIT_CLONE_TIMEOUT,
         )?;
     }
 
-    run_git_checked(
+    run_git_checked_with_timeout(
         Some(&repo_dir),
         &["fetch", "--prune", "origin"],
         "Nepodařilo se stáhnout aktualizace větví z GitHubu.",
+        GIT_FETCH_TIMEOUT,
     )?;
 
     Ok(repo_dir)
@@ -334,13 +447,8 @@ fn read_bounded_changelog_snapshot(worktree_dir: &Path) -> Option<String> {
     if !path.is_file() {
         return None;
     }
-    let bytes = fs::read(&path).ok()?;
-    let slice = if bytes.len() > MAX_CHANGELOG_SNAPSHOT_BYTES {
-        &bytes[..MAX_CHANGELOG_SNAPSHOT_BYTES]
-    } else {
-        &bytes[..]
-    };
-    Some(String::from_utf8_lossy(slice).trim_start_matches('\u{FEFF}').to_owned())
+    let text = crate::changelog::read_bounded_utf8_safe(&path, MAX_CHANGELOG_SNAPSHOT_BYTES).ok()?;
+    Some(text.trim_start_matches('\u{FEFF}').to_owned())
 }
 
 pub async fn check_updates(
@@ -357,104 +465,117 @@ pub async fn check_updates(
     let auto_dev = config.auto_track_latest_dev;
     let installed_owned = installed.to_vec();
 
-    let git_future = tokio::task::spawn_blocking(move || -> Result<(Vec<RemoteBranchInfo>, Vec<BranchUpdateInfo>), AppError> {
-        let remote_branches = list_remote_branches()?;
-        let mut effective_branches: Vec<String> = tracked
-            .into_iter()
-            .filter(|b| is_safe_branch_name(b))
-            .collect();
+    let git_future = tokio::task::spawn_blocking(
+        move || -> Result<(Vec<RemoteBranchInfo>, Vec<BranchUpdateInfo>, Option<String>), AppError> {
+            let remote_branches = list_remote_branches()?;
+            let mut effective_branches: Vec<String> = tracked
+                .into_iter()
+                .filter(|b| is_safe_branch_name(b))
+                .collect();
 
-        if auto_dev && !effective_branches.iter().any(|b| b.starts_with("dev/")) {
-            if let Some(first_dev) = remote_branches.iter().find(|b| b.name.starts_with("dev/")) {
-                effective_branches.push(first_dev.name.clone());
-            }
-        }
-        if effective_branches.is_empty() {
-            effective_branches.push("main".to_string());
-        }
-
-        let repo_dir = ensure_internal_repo_fetched(&app_dir_owned).ok();
-        let mut updates = Vec::new();
-
-        for branch_name in effective_branches {
-            let Some(remote) = remote_branches.iter().find(|r| r.name == branch_name) else {
-                continue;
-            };
-
-            let latest_installed = installed_owned
-                .iter()
-                .filter(|v| {
-                    v.source == VersionSource::Branch
-                        && v.branch.as_deref() == Some(branch_name.as_str())
-                })
-                .max_by(|a, b| a.installed_at.cmp(&b.installed_at));
-
-            let installed_sha = latest_installed.and_then(|v| v.commit_sha.clone());
-            let installed_short_sha = installed_sha
-                .as_deref()
-                .map(|s| s.chars().take(7).collect::<String>());
-            let not_installed_yet = latest_installed.is_none();
-            let update_available = match &installed_sha {
-                Some(sha) => !same_commit_sha(sha, &remote.commit_sha),
-                None => true,
-            };
-
-            let mut commits_ahead = None;
-            let mut new_commits = Vec::new();
-
-            if update_available {
-                if let Some(ref repo) = repo_dir {
-                    let target_ref = format!("refs/remotes/origin/{}", remote.name);
-                    if let Some(old_sha) = &installed_sha {
-                        if is_safe_commit_sha(old_sha) {
-                            let range = format!("{old_sha}..{target_ref}");
-                            if let Ok(log_out) = run_git_checked(
-                                Some(repo),
-                                &["log", "--oneline", "-n", "15", "--", &range],
-                                "Čtení nových commitů",
-                            ) {
-                                new_commits = parse_git_log_oneline(&log_out, 15);
-                                if let Ok(count_out) = run_git_checked(
-                                    Some(repo),
-                                    &["rev-list", "--count", &range],
-                                    "Počet nových commitů",
-                                ) {
-                                    commits_ahead = count_out.trim().parse::<usize>().ok();
-                                } else if !new_commits.is_empty() {
-                                    commits_ahead = Some(new_commits.len());
-                                }
-                            }
-                        }
-                    } else if let Ok(log_out) = run_git_checked(
-                        Some(repo),
-                        &["log", "--oneline", "-n", "5", "--", &target_ref],
-                        "Čtení posledních commitů",
-                    ) {
-                        new_commits = parse_git_log_oneline(&log_out, 5);
-                    }
+            if auto_dev && !effective_branches.iter().any(|b| b.starts_with("dev/")) {
+                if let Some(first_dev) = remote_branches.iter().find(|b| b.name.starts_with("dev/"))
+                {
+                    effective_branches.push(first_dev.name.clone());
                 }
             }
+            if effective_branches.is_empty() {
+                effective_branches.push("main".to_string());
+            }
 
-            updates.push(BranchUpdateInfo {
-                branch: remote.name.clone(),
-                remote_sha: remote.commit_sha.clone(),
-                remote_short_sha: remote.short_sha.clone(),
-                installed_version_id: latest_installed.map(|v| v.id.clone()),
-                installed_sha,
-                installed_short_sha,
-                update_available,
-                not_installed_yet,
-                commits_ahead,
-                new_commits,
-                ci_status: None,
-            });
-        }
+            let (repo_dir, fetch_error) = match ensure_internal_repo_fetched(&app_dir_owned) {
+                Ok(dir) => (Some(dir), None),
+                Err(err) => (
+                    None,
+                    Some(format!(
+                        "{} ({})",
+                        err.message,
+                        err.detail
+                    )),
+                ),
+            };
+            let mut updates = Vec::new();
 
-        Ok((remote_branches, updates))
-    });
+            for branch_name in effective_branches {
+                let Some(remote) = remote_branches.iter().find(|r| r.name == branch_name) else {
+                    continue;
+                };
+
+                let latest_installed = installed_owned
+                    .iter()
+                    .filter(|v| {
+                        v.source == VersionSource::Branch
+                            && v.branch.as_deref() == Some(branch_name.as_str())
+                    })
+                    .max_by(|a, b| a.installed_at.cmp(&b.installed_at));
+
+                let installed_sha = latest_installed.and_then(|v| v.commit_sha.clone());
+                let installed_short_sha = installed_sha
+                    .as_deref()
+                    .map(|s| s.chars().take(7).collect::<String>());
+                let not_installed_yet = latest_installed.is_none();
+                let update_available = match &installed_sha {
+                    Some(sha) => !same_commit_sha(sha, &remote.commit_sha),
+                    None => true,
+                };
+
+                let mut commits_ahead = None;
+                let mut new_commits = Vec::new();
+
+                if update_available {
+                    if let Some(ref repo) = repo_dir {
+                        let target_ref = format!("refs/remotes/origin/{}", remote.name);
+                        if let Some(old_sha) = &installed_sha {
+                            if is_safe_commit_sha(old_sha) {
+                                let range = format!("{old_sha}..{target_ref}");
+                                if let Ok(log_out) = run_git_checked(
+                                    Some(repo),
+                                    &["log", "--oneline", "-n", "15", &range, "--"],
+                                    "Čtení nových commitů",
+                                ) {
+                                    new_commits = parse_git_log_oneline(&log_out, 15);
+                                    if let Ok(count_out) = run_git_checked(
+                                        Some(repo),
+                                        &["rev-list", "--count", &range, "--"],
+                                        "Počet nových commitů",
+                                    ) {
+                                        commits_ahead = count_out.trim().parse::<usize>().ok();
+                                    } else if !new_commits.is_empty() {
+                                        commits_ahead = Some(new_commits.len());
+                                    }
+                                }
+                            }
+                        } else if let Ok(log_out) = run_git_checked(
+                            Some(repo),
+                            &["log", "--oneline", "-n", "5", &target_ref, "--"],
+                            "Čtení posledních commitů",
+                        ) {
+                            new_commits = parse_git_log_oneline(&log_out, 5);
+                        }
+                    }
+                }
+
+                updates.push(BranchUpdateInfo {
+                    branch: remote.name.clone(),
+                    remote_sha: remote.commit_sha.clone(),
+                    remote_short_sha: remote.short_sha.clone(),
+                    installed_version_id: latest_installed.map(|v| v.id.clone()),
+                    installed_sha,
+                    installed_short_sha,
+                    update_available,
+                    not_installed_yet,
+                    commits_ahead,
+                    new_commits,
+                    ci_status: None,
+                });
+            }
+
+            Ok((remote_branches, updates, fetch_error))
+        },
+    );
 
     let (git_available, git_error, remote_branches, mut branch_updates) = match git_future.await {
-        Ok(Ok((branches, updates))) => (true, None, branches, updates),
+        Ok(Ok((branches, updates, fetch_error))) => (true, fetch_error, branches, updates),
         Ok(Err(err)) => {
             let is_missing_git = err.code == "NOT_FOUND";
             (!is_missing_git, Some(err.message), Vec::new(), Vec::new())
@@ -547,14 +668,11 @@ async fn fetch_ci_check_status(sha: &str, caches: &UpdateCaches) -> Option<CiChe
     }
 
     let url = format!("https://api.github.com/repos/rsvora-bit/Tideland/commits/{sha}/check-runs");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .user_agent(LAUNCHER_USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client().ok()?;
 
     let status_val = match client
         .get(url)
+        .timeout(Duration::from_secs(6))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -575,28 +693,61 @@ fn summarize_check_runs(runs: &[ApiCheckRun]) -> Option<CiCheckStatus> {
     if runs.is_empty() {
         return None;
     }
+
     let has_pending = runs.iter().any(|r| r.status != "completed");
     let has_failure = runs.iter().any(|r| {
         matches!(
             r.conclusion.as_deref(),
-            Some("failure" | "timed_out" | "action_required" | "cancelled")
+            Some(
+                "failure"
+                    | "timed_out"
+                    | "action_required"
+                    | "cancelled"
+                    | "startup_failure"
+                    | "stale"
+            )
         )
     });
 
+    let skipped_count = runs
+        .iter()
+        .filter(|r| r.conclusion.as_deref() == Some("skipped"))
+        .count();
+    let non_skipped_total = runs.len().saturating_sub(skipped_count);
+    let passed_count = runs
+        .iter()
+        .filter(|r| r.status == "completed" && r.conclusion.as_deref() == Some("success"))
+        .count();
+
     if has_failure {
+        let suffix = if non_skipped_total > 0 {
+            format!(" ({passed_count}/{non_skipped_total})")
+        } else {
+            String::new()
+        };
         Some(CiCheckStatus {
             state: "failure".to_string(),
-            summary: "CI hlásí selhání".to_string(),
+            summary: format!("CI hlásí selhání{suffix}"),
         })
     } else if has_pending {
         Some(CiCheckStatus {
             state: "pending".to_string(),
-            summary: "CI právě běží".to_string(),
+            summary: format!("CI právě běží ({passed_count}/{non_skipped_total})"),
+        })
+    } else if non_skipped_total == 0 {
+        Some(CiCheckStatus {
+            state: "neutral".to_string(),
+            summary: format!("CI přeskočeno (0/{})", runs.len()),
+        })
+    } else if passed_count == non_skipped_total {
+        Some(CiCheckStatus {
+            state: "success".to_string(),
+            summary: format!("CI prošlo ({passed_count}/{non_skipped_total})"),
         })
     } else {
         Some(CiCheckStatus {
-            state: "success".to_string(),
-            summary: format!("CI prošlo ({})", runs.len()),
+            state: "neutral".to_string(),
+            summary: format!("CI dokončeno ({passed_count}/{non_skipped_total})"),
         })
     }
 }
@@ -614,14 +765,11 @@ async fn fetch_launcher_update_cached(
         }
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .user_agent(LAUNCHER_USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client().ok()?;
 
     let info = match client
         .get(LAUNCHER_RELEASES_LATEST_URL)
+        .timeout(Duration::from_secs(5))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -714,20 +862,14 @@ async fn run_cancellable_npm_step(
     let sink_out = log_sink.clone();
     let stdout_task = tokio::spawn(async move {
         if let Some(out) = stdout {
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                sink_out("build", &line);
-            }
+            stream_pipe_lossy(out, "build", sink_out).await;
         }
     });
 
     let sink_err = log_sink.clone();
     let stderr_task = tokio::spawn(async move {
         if let Some(err) = stderr {
-            let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                sink_err("warn", &line);
-            }
+            stream_pipe_lossy(err, "warn", sink_err).await;
         }
     });
 
@@ -766,6 +908,7 @@ pub async fn start_branch_snapshot_build(
     versions_root: PathBuf,
     branch: String,
     active_build: Arc<Mutex<Option<ActiveBuildHandle>>>,
+    storage_cache: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
     log_sink: Arc<dyn Fn(&str, &str) + Send + Sync>,
 ) -> Result<(), AppError> {
     let valid_branch = validate_branch_name(&branch)?.to_string();
@@ -820,6 +963,9 @@ pub async fn start_branch_snapshot_build(
         }
 
         let was_cancelled = cancelled_flag.load(Ordering::SeqCst);
+        if let Ok(mut cache_guard) = storage_cache.lock() {
+            *cache_guard = None;
+        }
         match result {
             Ok(installed) => {
                 let message = format!(
@@ -882,15 +1028,14 @@ async fn execute_branch_build_pipeline(
             let remote_ref = format!("refs/remotes/origin/{branch_owned}");
             let sha = run_git_checked(
                 Some(&repo_dir),
-                &["rev-parse", "--verify", "--", &remote_ref],
+                &["rev-parse", "--verify", "--end-of-options", &remote_ref],
                 "Nepodařilo se najít cílový commit větve.",
             )?;
             let commit_msg = run_git_checked(
                 Some(&repo_dir),
-                &["log", "-1", "--format=%s", "--", &sha],
+                &["log", "-1", "--format=%s", &sha, "--"],
                 "Nepodařilo se přečíst zprávu commitu.",
-            )
-            .unwrap_or_default();
+            )?;
 
             let worktree_dir = git_cache_worktree_dir(&app_dir_owned);
             let _ = run_git_checked(
@@ -904,21 +1049,24 @@ async fn execute_branch_build_pipeline(
                     let _ = fs::remove_dir_all(&worktree_dir);
                 }
                 let wt_str = worktree_dir.to_string_lossy().to_string();
-                run_git_checked(
+                run_git_checked_with_timeout(
                     Some(&repo_dir),
                     &["worktree", "add", "--detach", "--", &wt_str, &sha],
                     "Nepodařilo se připravit pracovní strom git-cache\\build-worktree.",
+                    GIT_FETCH_TIMEOUT,
                 )?;
             } else {
-                run_git_checked(
+                run_git_checked_with_timeout(
                     Some(&worktree_dir),
-                    &["checkout", "--detach", "--force", "--", &sha],
+                    &["checkout", "--detach", "--force", &sha, "--"],
                     "Nepodařilo se přepnout interní pracovní strom na cílový commit.",
+                    GIT_FETCH_TIMEOUT,
                 )?;
-                run_git_checked(
+                run_git_checked_with_timeout(
                     Some(&worktree_dir),
                     &["clean", "-fdx", "-e", "node_modules", "-e", ".launcher-lock.sha256"],
                     "Nepodařilo se vyčistit interní pracovní strom před buildem.",
+                    GIT_FETCH_TIMEOUT,
                 )?;
             }
 
@@ -1075,6 +1223,7 @@ mod tests {
         let sample = "\
 4b2d5c1f847b1973c4dba46644421be6752472a8\trefs/heads/dev/v0.21.0-survival-2
 725ce57a38dc193bc3f33a613315306edf4fa2e4\trefs/heads/main
+not-a-valid-sha\trefs/heads/dev/broken
 aaaaaaaa11111111222222223333333344444444\trefs/heads/feature/unrelated
 bbbbbbbb11111111222222223333333344444444\trefs/heads/dev/v0.20.0-world
 ";
@@ -1085,6 +1234,142 @@ bbbbbbbb11111111222222223333333344444444\trefs/heads/dev/v0.20.0-world
         assert_eq!(list[0].short_sha, "725ce57");
         assert_eq!(list[1].name, "dev/v0.21.0-survival-2");
         assert_eq!(list[2].name, "dev/v0.20.0-world");
+    }
+
+    #[test]
+    fn summarizes_ci_check_runs_with_startup_failure_stale_and_skipped() {
+        let startup_fail = vec![
+            ApiCheckRun {
+                status: "completed".to_string(),
+                conclusion: Some("success".to_string()),
+            },
+            ApiCheckRun {
+                status: "completed".to_string(),
+                conclusion: Some("startup_failure".to_string()),
+            },
+        ];
+        let res = summarize_check_runs(&startup_fail).expect("summary");
+        assert_eq!(res.state, "failure");
+        assert!(res.summary.contains("1/2"));
+
+        let stale_fail = vec![ApiCheckRun {
+            status: "completed".to_string(),
+            conclusion: Some("stale".to_string()),
+        }];
+        assert_eq!(
+            summarize_check_runs(&stale_fail).expect("stale").state,
+            "failure"
+        );
+
+        let with_skipped = vec![
+            ApiCheckRun {
+                status: "completed".to_string(),
+                conclusion: Some("success".to_string()),
+            },
+            ApiCheckRun {
+                status: "completed".to_string(),
+                conclusion: Some("skipped".to_string()),
+            },
+        ];
+        let skipped_res = summarize_check_runs(&with_skipped).expect("skipped");
+        assert_eq!(skipped_res.state, "success");
+        assert_eq!(skipped_res.summary, "CI prošlo (1/1)");
+
+        let all_skipped = vec![ApiCheckRun {
+            status: "completed".to_string(),
+            conclusion: Some("skipped".to_string()),
+        }];
+        let all_skipped_res = summarize_check_runs(&all_skipped).expect("all skipped");
+        assert_eq!(all_skipped_res.state, "neutral");
+        assert!(all_skipped_res.summary.contains("0/1"));
+    }
+
+    #[test]
+    fn bounded_changelog_snapshot_trims_partial_utf8_at_boundary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let chunk = "č".repeat(MAX_CHANGELOG_SNAPSHOT_BYTES / 2 + 100);
+        fs::write(dir.path().join("CHANGELOG.md"), chunk.as_bytes()).expect("write");
+
+        let snap = read_bounded_changelog_snapshot(dir.path()).expect("snapshot");
+        assert!(!snap.contains('\u{FFFD}'));
+        assert!(snap.len() <= MAX_CHANGELOG_SNAPSHOT_BYTES);
+    }
+
+    #[test]
+    fn real_git_repo_commands_rev_parse_log_and_second_checkout_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let origin_dir = dir.path().join("origin");
+        fs::create_dir_all(&origin_dir).expect("mkdir");
+
+        run_git_checked(Some(&origin_dir), &["init", "-b", "main"], "init").expect("init");
+        run_git_checked(Some(&origin_dir), &["config", "user.email", "test@example.com"], "email").expect("email");
+        run_git_checked(Some(&origin_dir), &["config", "user.name", "Test"], "name").expect("name");
+
+        fs::write(origin_dir.join("file.txt"), "one").expect("write 1");
+        run_git_checked(Some(&origin_dir), &["add", "--", "file.txt"], "add 1").expect("add 1");
+        run_git_checked(Some(&origin_dir), &["commit", "-m", "feat: first commit"], "c1").expect("c1");
+        let sha1 = run_git_checked(Some(&origin_dir), &["rev-parse", "--verify", "--end-of-options", "HEAD"], "sha1").expect("sha1");
+
+        fs::write(origin_dir.join("file.txt"), "two").expect("write 2");
+        run_git_checked(Some(&origin_dir), &["add", "--", "file.txt"], "add 2").expect("add 2");
+        run_git_checked(Some(&origin_dir), &["commit", "-m", "fix: second commit"], "c2").expect("c2");
+        let sha2 = run_git_checked(Some(&origin_dir), &["rev-parse", "--verify", "--end-of-options", "HEAD"], "sha2").expect("sha2");
+
+        let mirror_dir = dir.path().join("mirror");
+        let origin_url = origin_dir.to_string_lossy().to_string();
+        let mirror_str = mirror_dir.to_string_lossy().to_string();
+        run_git_checked(
+            None,
+            &["clone", "--no-checkout", "--", &origin_url, &mirror_str],
+            "clone",
+        )
+        .expect("clone");
+
+        let resolved = run_git_checked(
+            Some(&mirror_dir),
+            &["rev-parse", "--verify", "--end-of-options", "refs/remotes/origin/main"],
+            "rev-parse remote ref",
+        )
+        .expect("rev-parse remote ref");
+        assert_eq!(resolved, sha2);
+
+        let range = format!("{sha1}..refs/remotes/origin/main");
+        let log_range = run_git_checked(
+            Some(&mirror_dir),
+            &["log", "--oneline", "-n", "15", &range, "--"],
+            "log range",
+        )
+        .expect("log range");
+        let parsed = parse_git_log_oneline(&log_range, 15);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].message, "fix: second commit");
+
+        let subj = run_git_checked(
+            Some(&mirror_dir),
+            &["log", "-1", "--format=%s", &sha2, "--"],
+            "log subject",
+        )
+        .expect("log subject");
+        assert_eq!(subj, "fix: second commit");
+
+        let wt_dir = dir.path().join("build-worktree");
+        let wt_str = wt_dir.to_string_lossy().to_string();
+        run_git_checked(
+            Some(&mirror_dir),
+            &["worktree", "add", "--detach", "--", &wt_str, &sha1],
+            "worktree add",
+        )
+        .expect("worktree add");
+        assert_eq!(fs::read_to_string(wt_dir.join("file.txt")).expect("read 1"), "one");
+
+        // Simulate 2nd build checkout on existing worktree.
+        run_git_checked(
+            Some(&wt_dir),
+            &["checkout", "--detach", "--force", &sha2, "--"],
+            "second checkout",
+        )
+        .expect("second checkout");
+        assert_eq!(fs::read_to_string(wt_dir.join("file.txt")).expect("read 2"), "two");
     }
 
     #[test]

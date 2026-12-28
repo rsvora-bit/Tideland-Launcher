@@ -27,6 +27,11 @@ pub fn configure_hidden_std_command(cmd: &mut Command) {
     }
 }
 
+pub fn configure_git_std_command(cmd: &mut Command) {
+    configure_hidden_std_command(cmd);
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+}
+
 pub fn configure_hidden_tokio_command(cmd: &mut tokio::process::Command) {
     #[cfg(target_os = "windows")]
     {

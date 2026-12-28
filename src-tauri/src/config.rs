@@ -3,8 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const DEFAULT_PORT: u16 = 4173;
+static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -325,9 +327,10 @@ pub fn save_config_atomic(path: &Path, config: &LauncherConfig) -> Result<(), Ap
     let json = serde_json::to_string_pretty(config)
         .map_err(|err| AppError::io("Nepodařilo se serializovat konfiguraci do JSON.", err))?;
 
+    let seq = CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = match path.file_name().and_then(|n| n.to_str()) {
-        Some(name) => format!("{name}.tmp.{}", std::process::id()),
-        None => format!("config.json.tmp.{}", std::process::id()),
+        Some(name) => format!("{name}.tmp.{}.{seq}", std::process::id()),
+        None => format!("config.json.tmp.{}.{seq}", std::process::id()),
     };
     let tmp_path = path.with_file_name(tmp_name);
 

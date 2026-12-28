@@ -17,7 +17,8 @@ use branches::{
 };
 use browser::{launch_browser_app, BrowserLaunchResult};
 use changelog::{
-    parse_changelog_text, preview_release_notes, read_dev_changelog, StructuredChangelog,
+    is_allowed_tideland_github_url, parse_changelog_text, preview_release_notes, read_dev_changelog,
+    StructuredChangelog,
 };
 use config::{
     effective_port_for_source, load_config_from_path, save_config_atomic, LauncherConfig,
@@ -39,10 +40,10 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex as AsyncMutex;
 use versions::{
-    cleanup_unpinned_versions, delete_installed_version, download_github_release_asset,
-    fetch_github_releases, import_zip_build, list_installed_versions, set_version_pinned,
-    storage_usage_stats, CleanupSummary, GithubReleaseInfo, InstalledVersion, StorageUsageStats,
-    VersionSource,
+    build_storage_usage_stats, cleanup_unpinned_versions, compute_storage_sizes,
+    delete_installed_version, download_github_release_asset, fetch_github_releases,
+    import_zip_build, list_installed_versions, set_version_pinned, CleanupSummary,
+    GithubReleaseInfo, InstalledVersion, StorageUsageStats, VersionSource,
 };
 
 const MAX_LOG_ENTRIES: usize = 500;
@@ -90,6 +91,7 @@ pub struct AppState {
     pub active_build: Arc<AsyncMutex<Option<ActiveBuildHandle>>>,
     pub update_caches: UpdateCaches,
     pub last_updates: Arc<AsyncMutex<Option<UpdateCheckResult>>>,
+    pub cached_dir_sizes: Arc<Mutex<Option<(u64, u64)>>>,
     logs: Arc<Mutex<LogStore>>,
 }
 
@@ -141,11 +143,18 @@ impl AppState {
             active_build: Arc::new(AsyncMutex::new(None)),
             update_caches: UpdateCaches::default(),
             last_updates: Arc::new(AsyncMutex::new(None)),
+            cached_dir_sizes: Arc::new(Mutex::new(None)),
             logs: Arc::new(Mutex::new(LogStore {
                 next_id,
                 entries: initial_logs,
             })),
         })
+    }
+
+    pub fn invalidate_storage_cache(&self) {
+        if let Ok(mut guard) = self.cached_dir_sizes.lock() {
+            *guard = None;
+        }
     }
 
     pub fn versions_dir(&self) -> PathBuf {
@@ -245,11 +254,17 @@ fn compute_effective_port(config: &LauncherConfig, versions: &[InstalledVersion]
     effective_port_for_source(config, is_dev_channel)
 }
 
-fn resolve_active_source(
-    state: &AppState,
+fn resolve_active_source_dirs(
+    versions_dir: &Path,
     config: &LauncherConfig,
 ) -> Result<(String, String, PathBuf, bool), AppError> {
     if config.active_source == "dev" {
+        if config.friend_mode {
+            return Err(AppError::invalid_input(
+                "V režimu pro kamaráda není spouštění lokálního dev repozitáře povoleno. Vyberte nainstalovanou verzi v Knihovně verzí.",
+                "friendMode blocks activeSource=dev",
+            ));
+        }
         let repo_str = config
             .dev_repo_path
             .as_deref()
@@ -288,7 +303,7 @@ fn resolve_active_source(
             )
         })?;
 
-    let versions = list_installed_versions(&state.versions_dir())?;
+    let versions = list_installed_versions(versions_dir)?;
     let found = versions
         .into_iter()
         .find(|v| v.id == version_id)
@@ -306,6 +321,13 @@ fn resolve_active_source(
         PathBuf::from(found.dist_path),
         is_dev_branch,
     ))
+}
+
+fn resolve_active_source(
+    state: &AppState,
+    config: &LauncherConfig,
+) -> Result<(String, String, PathBuf, bool), AppError> {
+    resolve_active_source_dirs(&state.versions_dir(), config)
 }
 
 #[tauri::command]
@@ -329,20 +351,43 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
 
     let dev_repo_path = config.dev_repo_path.clone();
     let active_source = config.active_source.clone();
+    let friend_mode = config.friend_mode;
     let versions_dir = state.versions_dir();
     let backups_dir = state.backups_dir();
     let git_cache_dir = state.git_cache_dir();
+    let size_cache_arc = state.cached_dir_sizes.clone();
 
     let (dev_status, versions, backups, browsers, changelog, storage) =
         tokio::task::spawn_blocking(move || -> Result<_, AppError> {
-            let dev_status = inspect_dev_repo(dev_repo_path.as_deref());
+            let dev_status = if friend_mode && dev_repo_path.is_none() {
+                inspect_dev_repo(None)
+            } else {
+                inspect_dev_repo(dev_repo_path.as_deref())
+            };
             let versions = list_installed_versions(&versions_dir)?;
             let backups = list_backups(&backups_dir)?;
             let browsers = platform::detect_browsers()?;
-            let storage = storage_usage_stats(&versions_dir, &git_cache_dir);
+
+            let cached_sizes = size_cache_arc.lock().ok().and_then(|g| *g);
+            let (versions_bytes, git_cache_bytes) = match cached_sizes {
+                Some(pair) => pair,
+                None => {
+                    let pair = compute_storage_sizes(&versions_dir, &git_cache_dir);
+                    if let Ok(mut guard) = size_cache_arc.lock() {
+                        *guard = Some(pair);
+                    }
+                    pair
+                }
+            };
+            let storage = build_storage_usage_stats(
+                &versions,
+                &active_source,
+                versions_bytes,
+                git_cache_bytes,
+            );
 
             let changelog = if active_source == "dev" {
-                if dev_status.valid {
+                if !friend_mode && dev_status.valid {
                     dev_repo_path
                         .as_deref()
                         .and_then(|p| read_dev_changelog(Path::new(p)).ok().flatten())
@@ -503,6 +548,12 @@ async fn refresh_dev_status(state: State<'_, AppState>) -> Result<DevRepoStatus,
 #[tauri::command]
 async fn trigger_dev_build(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
     let cfg = read_config_clone(&state)?;
+    if cfg.friend_mode {
+        return Err(AppError::invalid_input(
+            "V režimu pro kamaráda nelze sestavovat lokální dev repozitář.",
+            "friendMode blocks dev build",
+        ));
+    }
     let repo_str = cfg
         .dev_repo_path
         .as_deref()
@@ -565,6 +616,14 @@ async fn check_updates_cmd(
         *guard = Some(res.clone());
     }
 
+    if let Some(git_err) = &res.git_error {
+        state.append_log(
+            Some(&app),
+            "warn",
+            &format!("Varování při kontrole větví: {git_err}"),
+        );
+    }
+
     let pending_branches = res
         .branch_updates
         .iter()
@@ -594,6 +653,7 @@ async fn build_branch_snapshot_cmd(
         state.versions_dir(),
         branch,
         state.active_build.clone(),
+        state.cached_dir_sizes.clone(),
         sink,
     )
     .await
@@ -751,6 +811,7 @@ async fn import_zip_version(
     .await
     .map_err(|err| AppError::io("Chyba při rozbalování .zip buildu na pozadí.", err))??;
 
+    state.invalidate_storage_cache();
     state.append_log(
         Some(&app),
         "info",
@@ -808,6 +869,7 @@ async fn cleanup_unpinned_versions_cmd(
     .await
     .map_err(|err| AppError::io("Chyba při čištění nepřipnutých buildů.", err))??;
 
+    state.invalidate_storage_cache();
     state.append_log(
         Some(&app),
         "info",
@@ -855,6 +917,7 @@ async fn download_github_release_cmd(
         release_notes,
     )
     .await?;
+    state.invalidate_storage_cache();
     state.append_log(
         Some(&app),
         "info",
@@ -881,9 +944,19 @@ async fn delete_version_cmd(
     .await
     .map_err(|err| AppError::io("Chyba při mazání verze.", err))??;
 
+    state.invalidate_storage_cache();
+    let versions_dir_after = state.versions_dir();
     let mut cfg = read_config_clone(&state)?;
     if cfg.active_source == format!("version:{id}") {
-        cfg.active_source = "dev".to_string();
+        cfg.active_source = if cfg.friend_mode {
+            list_installed_versions(&versions_dir_after)
+                .ok()
+                .and_then(|list| list.into_iter().next())
+                .map(|v| format!("version:{}", v.id))
+                .unwrap_or_else(|| "dev".to_string())
+        } else {
+            "dev".to_string()
+        };
         save_config_atomic(&state.config_path, &cfg)?;
         if let Ok(mut guard) = state.config.lock() {
             *guard = cfg;
@@ -961,26 +1034,96 @@ async fn delete_backup_cmd(
     Ok(())
 }
 
-fn sanitize_path_str(input: &str) -> String {
-    let mut out = input.to_string();
-    for env_key in ["USERPROFILE", "USERNAME", "LOCALAPPDATA", "APPDATA"] {
-        if let Some(val) = std::env::var_os(env_key) {
-            let s = val.to_string_lossy();
-            if !s.is_empty() {
-                let replacement = if env_key == "USERNAME" {
-                    "<USER>"
-                } else {
-                    match env_key {
-                        "USERPROFILE" => "<USERPROFILE>",
-                        "LOCALAPPDATA" => "<LOCALAPPDATA>",
-                        _ => "<APPDATA>",
-                    }
-                };
-                out = out.replace(s.as_ref(), replacement);
+fn replace_case_insensitive_with(
+    input: &str,
+    needle: &str,
+    replacement: &str,
+    path_segment_only: bool,
+) -> String {
+    let n_chars: Vec<char> = needle.chars().collect();
+    if n_chars.is_empty() {
+        return input.to_string();
+    }
+
+    let h_chars: Vec<char> = input.chars().collect();
+    if h_chars.len() < n_chars.len() {
+        return input.to_string();
+    }
+
+    let is_sep = |c: char| c == '\\' || c == '/';
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < h_chars.len() {
+        if i + n_chars.len() <= h_chars.len() {
+            let segment_ok = !path_segment_only || {
+                let prev_ok = i == 0 || is_sep(h_chars[i - 1]);
+                let next_ok = i + n_chars.len() == h_chars.len() || is_sep(h_chars[i + n_chars.len()]);
+                prev_ok && next_ok
+            };
+
+            if segment_ok
+                && h_chars[i..i + n_chars.len()]
+                    .iter()
+                    .zip(n_chars.iter())
+                    .all(|(hc, nc)| hc.to_lowercase().eq(nc.to_lowercase()))
+            {
+                out.push_str(replacement);
+                i += n_chars.len();
+                continue;
             }
         }
+        out.push(h_chars[i]);
+        i += 1;
     }
+
     out
+}
+
+fn sanitize_path_str_with(
+    input: &str,
+    local_app_data: Option<&str>,
+    app_data: Option<&str>,
+    user_profile: Option<&str>,
+    username: Option<&str>,
+) -> String {
+    let mut env_prefixes: Vec<(&str, &str)> = [
+        (local_app_data, "<LOCALAPPDATA>"),
+        (app_data, "<APPDATA>"),
+        (user_profile, "<USERPROFILE>"),
+    ]
+    .into_iter()
+    .filter_map(|(opt, token)| opt.map(str::trim).filter(|s| !s.is_empty()).map(|s| (s, token)))
+    .collect();
+
+    // Longest paths first so LOCALAPPDATA / APPDATA always match before USERPROFILE.
+    env_prefixes.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let mut out = input.to_string();
+    for (prefix, token) in env_prefixes {
+        out = replace_case_insensitive_with(&out, prefix, token, false);
+    }
+
+    if let Some(user) = username.map(str::trim).filter(|s| !s.is_empty()) {
+        out = replace_case_insensitive_with(&out, user, "<USER>", true);
+    }
+
+    out
+}
+
+fn sanitize_path_str(input: &str) -> String {
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(|v| v.to_string_lossy().into_owned());
+    let app_data = std::env::var_os("APPDATA").map(|v| v.to_string_lossy().into_owned());
+    let user_profile = std::env::var_os("USERPROFILE").map(|v| v.to_string_lossy().into_owned());
+    let username = std::env::var_os("USERNAME").map(|v| v.to_string_lossy().into_owned());
+
+    sanitize_path_str_with(
+        input,
+        local_app_data.as_deref(),
+        app_data.as_deref(),
+        user_profile.as_deref(),
+        username.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -990,9 +1133,25 @@ async fn export_diagnostics_cmd(
     dest_path: String,
 ) -> Result<(), AppError> {
     let cfg = read_config_clone(&state)?;
-    let browsers = platform::detect_browsers()?;
-    let versions = list_installed_versions(&state.versions_dir())?;
-    let storage = storage_usage_stats(&state.versions_dir(), &state.git_cache_dir());
+    let versions_dir = state.versions_dir();
+    let git_cache_dir = state.git_cache_dir();
+    let active_source = cfg.active_source.clone();
+
+    let (browsers, versions, storage) = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
+        let browsers = platform::detect_browsers()?;
+        let versions = list_installed_versions(&versions_dir)?;
+        let (versions_bytes, git_cache_bytes) = compute_storage_sizes(&versions_dir, &git_cache_dir);
+        let storage =
+            build_storage_usage_stats(&versions, &active_source, versions_bytes, git_cache_bytes);
+        Ok((browsers, versions, storage))
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při přípravě diagnostiky na pozadí.", err))??;
+
+    if let Ok(mut guard) = state.cached_dir_sizes.lock() {
+        *guard = Some((storage.versions_bytes, storage.git_cache_bytes));
+    }
+
     let server_status = {
         let guard = state.server.lock().await;
         guard.as_ref().map(ServerHandle::status)
@@ -1048,7 +1207,6 @@ async fn export_diagnostics_cmd(
             "benchmarkUnboundedFps": cfg.benchmark_unbounded_fps,
             "benchmarkDisableVsync": cfg.benchmark_disable_vsync,
             "benchmarkWindowSize": cfg.benchmark_window_size,
-            "autoStopServerOnExit": cfg.auto_stop_server_on_exit,
             "trackedBranches": cfg.tracked_branches,
             "perChannelPort": cfg.per_channel_port,
             "friendMode": cfg.friend_mode,
@@ -1126,22 +1284,23 @@ async fn open_folder(state: State<'_, AppState>, target: String) -> Result<(), A
     platform::open_in_file_manager(&path)
 }
 
-#[tauri::command]
-async fn open_release_url(app: AppHandle, url: String) -> Result<(), AppError> {
-    let parsed = url::Url::parse(url.trim())
-        .map_err(|err| AppError::invalid_input("Neplatný odkaz na release.", err.to_string()))?;
-    if parsed.scheme() != "https"
-        || parsed.host_str() != Some("github.com")
-        || !parsed.path().starts_with("/rsvora-bit/Tideland")
-    {
+fn validate_open_release_url(raw_url: &str) -> Result<String, AppError> {
+    let trimmed = raw_url.trim();
+    if !is_allowed_tideland_github_url(trimmed) {
         return Err(AppError::invalid_input(
-            "Otevírání odkazů je omezeno na repozitář rsvora-bit/Tideland.",
-            url,
+            "Otevírání odkazů je omezeno na repozitáře rsvora-bit/Tideland a rsvora-bit/Tideland-Launcher.",
+            raw_url.to_string(),
         ));
     }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+async fn open_release_url(app: AppHandle, url: String) -> Result<(), AppError> {
+    let validated = validate_open_release_url(&url)?;
 
     app.opener()
-        .open_url(parsed.as_str(), None::<&str>)
+        .open_url(&validated, None::<&str>)
         .map_err(|err| {
             AppError::io("Nepodařilo se otevřít stránku release v prohlížeči.", err)
         })
@@ -1299,26 +1458,98 @@ pub fn run() {
     app.run(|app_handle, event| match event {
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {
             let state = app_handle.state::<AppState>();
-            let auto_stop = state
-                .config
-                .lock()
-                .map(|c| c.auto_stop_server_on_exit)
-                .unwrap_or(true);
             let is_final_exit = matches!(event, RunEvent::Exit);
-
-            if auto_stop || is_final_exit {
-                let srv = state.server.clone();
-                let build = state.active_build.clone();
-                tauri::async_runtime::block_on(async move {
-                    if let Some(handle) = srv.lock().await.take() {
-                        handle.stop().await;
-                    }
-                    if is_final_exit {
-                        let _ = cancel_dev_build(&build).await;
-                    }
-                });
-            }
+            let srv = state.server.clone();
+            let build = state.active_build.clone();
+            tauri::async_runtime::block_on(async move {
+                if let Some(handle) = srv.lock().await.take() {
+                    handle.stop().await;
+                }
+                if is_final_exit {
+                    let _ = cancel_dev_build(&build).await;
+                }
+            });
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn sanitize_path_orders_longest_prefixes_first_and_only_replaces_username_segments() {
+        let input = r"Chyba v C:\Users\dev\AppData\Local\TidelandLauncher a C:\Users\Dev\work\dev\dist (dev build)";
+        let sanitized = sanitize_path_str_with(
+            input,
+            Some(r"C:\Users\dev\AppData\Local"),
+            Some(r"C:\Users\dev\AppData\Roaming"),
+            Some(r"C:\Users\dev"),
+            Some("dev"),
+        );
+
+        assert!(sanitized.contains("<LOCALAPPDATA>\\TidelandLauncher"));
+        assert!(sanitized.contains("<USERPROFILE>\\work\\<USER>\\dist"));
+        assert!(sanitized.contains("(dev build)"));
+        assert!(!sanitized.contains(r"C:\Users\dev"));
+        assert!(!sanitized.contains(r"C:\Users\Dev"));
+    }
+
+    #[test]
+    fn open_release_url_rejects_prefix_lookalikes() {
+        assert!(validate_open_release_url(
+            "https://github.com/rsvora-bit/Tideland/releases/tag/v0.20.0"
+        )
+        .is_ok());
+        assert!(validate_open_release_url(
+            "https://github.com/rsvora-bit/Tideland-Launcher/releases/latest"
+        )
+        .is_ok());
+        assert!(validate_open_release_url(
+            "https://github.com/rsvora-bit/TidelandEvil"
+        )
+        .is_err());
+        assert!(validate_open_release_url(
+            "https://github.com/rsvora-bit/TidelandEvil/releases"
+        )
+        .is_err());
+        assert!(validate_open_release_url(
+            "https://user:pass@github.com/rsvora-bit/Tideland"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn friend_mode_blocks_dev_source_but_allows_installed_version() {
+        let dir = tempdir().expect("tempdir");
+        let versions_dir = dir.path().join("versions");
+        let vdir = versions_dir.join("main-abc1234");
+        fs::create_dir_all(vdir.join("dist")).expect("mkdir");
+        fs::write(vdir.join("dist").join("index.html"), "<html>ok</html>").expect("index");
+        fs::write(
+            vdir.join("meta.json"),
+            r#"{"id":"main-abc1234","name":"Main","version":"0.20.0","source":"branch","installedAt":"2026-12-28 12:00:00","sizeBytes":15,"branch":"main"}"#,
+        )
+        .expect("meta");
+
+        let blocked_cfg = LauncherConfig {
+            active_source: "dev".to_string(),
+            friend_mode: true,
+            ..LauncherConfig::default()
+        };
+        let err = resolve_active_source_dirs(&versions_dir, &blocked_cfg)
+            .expect_err("friend mode must reject dev source");
+        assert_eq!(err.code, "INVALID_INPUT");
+
+        let allowed_cfg = LauncherConfig {
+            active_source: "version:main-abc1234".to_string(),
+            friend_mode: true,
+            ..LauncherConfig::default()
+        };
+        let resolved = resolve_active_source_dirs(&versions_dir, &allowed_cfg)
+            .expect("friend mode must allow installed version");
+        assert_eq!(resolved.0, "version:main-abc1234");
+    }
 }

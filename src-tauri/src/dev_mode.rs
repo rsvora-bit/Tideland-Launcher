@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
@@ -165,8 +165,8 @@ fn read_package_metadata(pkg_path: &Path) -> (Option<String>, Option<String>) {
 
 fn run_git_read(repo_path: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo_path).args(args);
-    platform::configure_hidden_std_command(&mut cmd);
+    cmd.arg("-C").arg(repo_path).args(args).stdin(Stdio::null());
+    platform::configure_git_std_command(&mut cmd);
     let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
@@ -176,6 +176,26 @@ fn run_git_read(repo_path: &Path, args: &[&str]) -> Option<String> {
         None
     } else {
         Some(text)
+    }
+}
+
+pub async fn stream_pipe_lossy<R: AsyncRead + Unpin>(
+    reader: R,
+    level: &'static str,
+    sink: Arc<dyn Fn(&str, &str) + Send + Sync>,
+) {
+    let mut buf_reader = BufReader::new(reader);
+    let mut buf = Vec::with_capacity(512);
+    while let Ok(n) = buf_reader.read_until(b'\n', &mut buf).await {
+        if n == 0 {
+            break;
+        }
+        while buf.last().copied().is_some_and(|b| b == b'\n' || b == b'\r') {
+            buf.pop();
+        }
+        let line = String::from_utf8_lossy(&buf);
+        sink(level, line.as_ref());
+        buf.clear();
     }
 }
 
@@ -236,20 +256,14 @@ pub async fn start_dev_build(
     let sink_out = log_sink.clone();
     let stdout_task = tokio::spawn(async move {
         if let Some(out) = stdout {
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                sink_out("build", &line);
-            }
+            stream_pipe_lossy(out, "build", sink_out).await;
         }
     });
 
     let sink_err = log_sink.clone();
     let stderr_task = tokio::spawn(async move {
         if let Some(err) = stderr {
-            let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                sink_err("warn", &line);
-            }
+            stream_pipe_lossy(err, "warn", sink_err).await;
         }
     });
 
