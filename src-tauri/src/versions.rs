@@ -17,7 +17,7 @@ const MAX_ZIP_TOTAL_BYTES: u64 = 1_073_741_824; // 1 GiB
 const MAX_ZIP_SINGLE_FILE_BYTES: u64 = 268_435_456; // 256 MiB
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/rsvora-bit/Tideland/releases?per_page=15";
-const LAUNCHER_USER_AGENT: &str = "Tideland-Launcher/0.1.1";
+pub const LAUNCHER_USER_AGENT: &str = "Tideland-Launcher/0.2.0";
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -34,6 +34,7 @@ fn next_unique_tag() -> String {
 pub enum VersionSource {
     Zip,
     Github,
+    Branch,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,8 +47,22 @@ pub struct InstalledVersion {
     pub installed_at: String,
     pub size_bytes: u64,
     pub dist_path: String,
+    #[serde(default)]
     pub release_tag: Option<String>,
+    #[serde(default)]
     pub asset_name: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub commit_message: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub release_notes: Option<String>,
+    #[serde(default)]
+    pub changelog_snapshot: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,8 +74,38 @@ struct VersionMetadataFile {
     pub source: VersionSource,
     pub installed_at: String,
     pub size_bytes: u64,
+    #[serde(default)]
     pub release_tag: Option<String>,
+    #[serde(default)]
     pub asset_name: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub commit_message: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub release_notes: Option<String>,
+    #[serde(default)]
+    pub changelog_snapshot: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupSummary {
+    pub deleted_count: usize,
+    pub freed_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageUsageStats {
+    pub versions_bytes: u64,
+    pub git_cache_bytes: u64,
+    pub version_count: usize,
+    pub unpinned_deletable_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +205,12 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
                     dist_path: dist_dir.to_string_lossy().to_string(),
                     release_tag: meta.release_tag,
                     asset_name: meta.asset_name,
+                    branch: meta.branch,
+                    commit_sha: meta.commit_sha,
+                    commit_message: meta.commit_message,
+                    pinned: meta.pinned,
+                    release_notes: meta.release_notes,
+                    changelog_snapshot: meta.changelog_snapshot,
                 });
             }
         }
@@ -167,6 +218,20 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
 
     list.sort_by(|a, b| b.installed_at.cmp(&a.installed_at));
     Ok(list)
+}
+
+pub struct VersionInstallOptions {
+    pub display_name: Option<String>,
+    pub version_label: Option<String>,
+    pub source: VersionSource,
+    pub release_tag: Option<String>,
+    pub asset_name: Option<String>,
+    pub branch: Option<String>,
+    pub commit_sha: Option<String>,
+    pub commit_message: Option<String>,
+    pub pinned: bool,
+    pub release_notes: Option<String>,
+    pub changelog_snapshot: Option<String>,
 }
 
 pub fn import_zip_build(
@@ -177,6 +242,7 @@ pub fn import_zip_build(
     source: VersionSource,
     release_tag: Option<String>,
     asset_name: Option<String>,
+    release_notes: Option<String>,
 ) -> Result<InstalledVersion, AppError> {
     if !zip_path.is_file() {
         return Err(AppError::not_found(
@@ -222,59 +288,278 @@ pub fn import_zip_build(
         extract_zip_reader_safely(file, &staging_dir)?;
 
         let source_dist = detect_extracted_dist_root(&staging_dir)?;
-        let size_bytes = compute_dir_size(&source_dist)?;
-
-        let target_dir = versions_root.join(&safe_id);
-        let target_dist = target_dir.join("dist");
-        fs::create_dir_all(&target_dir)
-            .map_err(|err| AppError::io("Nepodařilo se vytvořit cílovou složku verze.", err))?;
-
-        if let Err(err) = fs::rename(&source_dist, &target_dist) {
-            let _ = fs::remove_dir_all(&target_dir);
-            return Err(AppError::io(
-                "Nepodařilo se přesunout rozbalený build do knihovny verzí.",
-                err,
-            ));
-        }
-
-        let installed_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let meta = VersionMetadataFile {
-            id: safe_id.clone(),
-            name: raw_name,
-            version,
-            source,
-            installed_at: installed_at.clone(),
-            size_bytes,
-            release_tag,
-            asset_name,
-        };
-
-        let meta_json = serde_json::to_string_pretty(&meta)
-            .map_err(|err| AppError::io("Nepodařilo se serializovat meta.json verze.", err))?;
-        let meta_tmp = target_dir.join(format!("meta.json.tmp.{}", next_unique_tag()));
-        let meta_final = target_dir.join("meta.json");
-        fs::write(&meta_tmp, meta_json.as_bytes())
-            .and_then(|_| fs::rename(&meta_tmp, &meta_final))
-            .map_err(|err| {
-                let _ = fs::remove_dir_all(&target_dir);
-                AppError::io("Nepodařilo se uložit meta.json verze.", err)
-            })?;
-
-        Ok(InstalledVersion {
-            id: meta.id,
-            name: meta.name,
-            version: meta.version,
-            source: meta.source,
-            installed_at: meta.installed_at,
-            size_bytes: meta.size_bytes,
-            dist_path: target_dist.to_string_lossy().to_string(),
-            release_tag: meta.release_tag,
-            asset_name: meta.asset_name,
-        })
+        finalize_version_from_dir(
+            &source_dist,
+            versions_root,
+            &safe_id,
+            VersionInstallOptions {
+                display_name: Some(raw_name),
+                version_label: Some(version),
+                source,
+                release_tag,
+                asset_name,
+                branch: None,
+                commit_sha: None,
+                commit_message: None,
+                pinned: false,
+                release_notes,
+                changelog_snapshot: None,
+            },
+            true,
+        )
     })();
 
     let _ = fs::remove_dir_all(&staging_dir);
     extract_result
+}
+
+pub fn install_dist_dir_as_version(
+    source_dist: &Path,
+    versions_root: &Path,
+    preferred_id_hint: &str,
+    opts: VersionInstallOptions,
+) -> Result<InstalledVersion, AppError> {
+    if !source_dist.join("index.html").is_file() {
+        return Err(AppError::invalid_input(
+            "Sestavený build neobsahuje soubor index.html.",
+            source_dist.display().to_string(),
+        ));
+    }
+    fs::create_dir_all(versions_root)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit složku verzí.", err))?;
+
+    let safe_id = allocate_unique_version_id(versions_root, preferred_id_hint);
+    let staging_dir = versions_root.join(format!(".tmp-copy-{}-{}", safe_id, next_unique_tag()));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit dočasnou složku pro kopii buildu.", err))?;
+
+    let res = (|| -> Result<InstalledVersion, AppError> {
+        copy_dir_recursive(source_dist, &staging_dir)?;
+        finalize_version_from_dir(&staging_dir, versions_root, &safe_id, opts, true)
+    })();
+
+    let _ = fs::remove_dir_all(&staging_dir);
+    res
+}
+
+fn finalize_version_from_dir(
+    source_dist: &Path,
+    versions_root: &Path,
+    safe_id: &str,
+    opts: VersionInstallOptions,
+    move_source: bool,
+) -> Result<InstalledVersion, AppError> {
+    let size_bytes = compute_dir_size(source_dist)?;
+    let target_dir = versions_root.join(safe_id);
+    let target_dist = target_dir.join("dist");
+    fs::create_dir_all(&target_dir)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit cílovou složku verze.", err))?;
+
+    if move_source {
+        if let Err(err) = fs::rename(source_dist, &target_dist) {
+            let _ = fs::remove_dir_all(&target_dir);
+            return Err(AppError::io(
+                "Nepodařilo se přesunout build do knihovny verzí.",
+                err,
+            ));
+        }
+    } else if let Err(err) = copy_dir_recursive(source_dist, &target_dist) {
+        let _ = fs::remove_dir_all(&target_dir);
+        return Err(err);
+    }
+
+    let installed_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let name = opts
+        .display_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| safe_id.to_string());
+    let version = opts
+        .version_label
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| name.clone());
+
+    let meta = VersionMetadataFile {
+        id: safe_id.to_string(),
+        name,
+        version,
+        source: opts.source,
+        installed_at,
+        size_bytes,
+        release_tag: opts.release_tag,
+        asset_name: opts.asset_name,
+        branch: opts.branch,
+        commit_sha: opts.commit_sha,
+        commit_message: opts.commit_message,
+        pinned: opts.pinned,
+        release_notes: opts.release_notes,
+        changelog_snapshot: opts.changelog_snapshot,
+    };
+
+    write_version_meta_atomic(&target_dir, &meta).map_err(|err| {
+        let _ = fs::remove_dir_all(&target_dir);
+        err
+    })?;
+
+    Ok(InstalledVersion {
+        id: meta.id,
+        name: meta.name,
+        version: meta.version,
+        source: meta.source,
+        installed_at: meta.installed_at,
+        size_bytes: meta.size_bytes,
+        dist_path: target_dist.to_string_lossy().to_string(),
+        release_tag: meta.release_tag,
+        asset_name: meta.asset_name,
+        branch: meta.branch,
+        commit_sha: meta.commit_sha,
+        commit_message: meta.commit_message,
+        pinned: meta.pinned,
+        release_notes: meta.release_notes,
+        changelog_snapshot: meta.changelog_snapshot,
+    })
+}
+
+fn write_version_meta_atomic(
+    version_dir: &Path,
+    meta: &VersionMetadataFile,
+) -> Result<(), AppError> {
+    let meta_json = serde_json::to_string_pretty(meta)
+        .map_err(|err| AppError::io("Nepodařilo se serializovat meta.json verze.", err))?;
+    let meta_tmp = version_dir.join(format!("meta.json.tmp.{}", next_unique_tag()));
+    let meta_final = version_dir.join("meta.json");
+    fs::write(&meta_tmp, meta_json.as_bytes())
+        .and_then(|_| fs::rename(&meta_tmp, &meta_final))
+        .map_err(|err| {
+            let _ = fs::remove_file(&meta_tmp);
+            AppError::io("Nepodařilo se uložit meta.json verze.", err)
+        })
+}
+
+pub fn set_version_pinned(
+    versions_root: &Path,
+    id: &str,
+    pinned: bool,
+) -> Result<InstalledVersion, AppError> {
+    if !is_safe_identifier(id) {
+        return Err(AppError::invalid_input(
+            "Neplatný identifikátor verze.",
+            id.to_string(),
+        ));
+    }
+    let version_dir = versions_root.join(id);
+    let meta_path = version_dir.join("meta.json");
+    if !meta_path.is_file() {
+        return Err(AppError::not_found(
+            "Vybraná verze v knihovně neexistuje.",
+            version_dir.display().to_string(),
+        ));
+    }
+    let raw = fs::read_to_string(&meta_path)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst meta.json verze.", err))?;
+    let mut meta: VersionMetadataFile =
+        serde_json::from_str(raw.trim_start_matches('\u{FEFF}')).map_err(|err| {
+            AppError::invalid_input("Poškozený soubor meta.json verze.", err.to_string())
+        })?;
+    meta.pinned = pinned;
+    write_version_meta_atomic(&version_dir, &meta)?;
+
+    Ok(InstalledVersion {
+        id: meta.id,
+        name: meta.name,
+        version: meta.version,
+        source: meta.source,
+        installed_at: meta.installed_at,
+        size_bytes: meta.size_bytes,
+        dist_path: version_dir.join("dist").to_string_lossy().to_string(),
+        release_tag: meta.release_tag,
+        asset_name: meta.asset_name,
+        branch: meta.branch,
+        commit_sha: meta.commit_sha,
+        commit_message: meta.commit_message,
+        pinned: meta.pinned,
+        release_notes: meta.release_notes,
+        changelog_snapshot: meta.changelog_snapshot,
+    })
+}
+
+pub fn cleanup_unpinned_versions(
+    versions_root: &Path,
+    active_source: &str,
+    active_server_root: Option<&Path>,
+) -> Result<CleanupSummary, AppError> {
+    let installed = list_installed_versions(versions_root)?;
+    let mut deleted_count = 0usize;
+    let mut freed_bytes = 0u64;
+
+    for ver in installed {
+        if ver.pinned {
+            continue;
+        }
+        if active_source == format!("version:{}", ver.id) {
+            continue;
+        }
+        if delete_installed_version(versions_root, &ver.id, active_server_root).is_ok() {
+            deleted_count += 1;
+            freed_bytes = freed_bytes.saturating_add(ver.size_bytes);
+        }
+    }
+
+    Ok(CleanupSummary {
+        deleted_count,
+        freed_bytes,
+    })
+}
+
+pub fn storage_usage_stats(versions_root: &Path, git_cache_dir: &Path) -> StorageUsageStats {
+    let installed = list_installed_versions(versions_root).unwrap_or_default();
+    let version_count = installed.len();
+    let unpinned_deletable_count = installed.iter().filter(|v| !v.pinned).count();
+    let versions_bytes = if versions_root.is_dir() {
+        compute_dir_size(versions_root).unwrap_or(0)
+    } else {
+        0
+    };
+    let git_cache_bytes = if git_cache_dir.is_dir() {
+        compute_dir_size(git_cache_dir).unwrap_or(0)
+    } else {
+        0
+    };
+
+    StorageUsageStats {
+        versions_bytes,
+        git_cache_bytes,
+        version_count,
+        unpinned_deletable_count,
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), AppError> {
+    fs::create_dir_all(dst)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit cílovou složku kopie.", err))?;
+    let entries = fs::read_dir(src)
+        .map_err(|err| AppError::io("Nepodařilo se přečíst zdrojovou složku buildu.", err))?;
+    for entry_res in entries {
+        let entry = entry_res
+            .map_err(|err| AppError::io("Chyba při čtení položky buildu.", err))?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let file_type = entry
+            .file_type()
+            .map_err(|err| AppError::io("Chyba při zjištění typu položky.", err))?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if file_type.is_file() {
+            fs::copy(&src_path, &dst_path)
+                .map_err(|err| AppError::io("Nepodařilo se zkopírovat soubor buildu.", err))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn extract_zip_reader_safely<R: Read + Seek>(
@@ -608,6 +893,7 @@ pub async fn download_github_release_asset(
     release_name: &str,
     asset_name: &str,
     download_url: &str,
+    release_notes: Option<String>,
 ) -> Result<InstalledVersion, AppError> {
     let validated_url = validate_github_download_url(download_url)?;
 
@@ -737,6 +1023,7 @@ pub async fn download_github_release_asset(
             VersionSource::Github,
             Some(tag_name_owned),
             Some(asset_name_owned),
+            release_notes,
         )
     })
     .await
@@ -858,6 +1145,7 @@ mod tests {
             VersionSource::Zip,
             None,
             None,
+            None,
         )
         .expect_err("zip-slip must fail");
         assert_eq!(err.code, "ZIP_SLIP");
@@ -878,6 +1166,7 @@ mod tests {
             None,
             None,
             VersionSource::Zip,
+            None,
             None,
             None,
         )
@@ -906,6 +1195,7 @@ mod tests {
             VersionSource::Zip,
             None,
             None,
+            None,
         )
         .expect("import v1");
         assert!(Path::new(&v1.dist_path).join("index.html").is_file());
@@ -924,6 +1214,7 @@ mod tests {
             Some("v0.20.0".to_string()),
             Some("0.20.0".to_string()),
             VersionSource::Zip,
+            None,
             None,
             None,
         )
@@ -948,6 +1239,7 @@ mod tests {
             Some("running-ver".to_string()),
             None,
             VersionSource::Zip,
+            None,
             None,
             None,
         )
@@ -999,6 +1291,7 @@ mod tests {
             VersionSource::Zip,
             None,
             None,
+            None,
         )
         .expect_err("backslash in entry must fail");
         assert_eq!(err.code, "ZIP_SLIP");
@@ -1026,6 +1319,7 @@ mod tests {
             VersionSource::Zip,
             None,
             None,
+            None,
         )
         .expect("import wrapped dist");
         assert!(Path::new(&installed.dist_path).join("index.html").is_file());
@@ -1047,8 +1341,29 @@ mod tests {
             VersionSource::Zip,
             None,
             None,
+            None,
         )
         .expect("import wrapped direct");
         assert!(Path::new(&installed2.dist_path).join("index.html").is_file());
+    }
+
+    #[test]
+    fn legacy_v010_meta_json_deserializes_cleanly() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let vdir = versions_root.join("legacy-v19");
+        fs::create_dir_all(vdir.join("dist")).expect("mkdir");
+        fs::write(vdir.join("dist").join("index.html"), "<html>ok</html>").expect("index");
+        fs::write(
+            vdir.join("meta.json"),
+            r#"{"id":"legacy-v19","name":"Tideland v0.19","version":"0.19.0","source":"zip","installedAt":"2026-12-28 12:00:00","sizeBytes":15,"releaseTag":null,"assetName":"v19.zip"}"#,
+        )
+        .expect("meta");
+
+        let list = list_installed_versions(&versions_root).expect("list");
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].pinned);
+        assert_eq!(list[0].branch, None);
+        assert_eq!(list[0].commit_sha, None);
     }
 }

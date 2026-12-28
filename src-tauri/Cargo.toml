@@ -1,6 +1,6 @@
 [package]
 name = "tideland-launcher"
-version = "0.1.1"
+version = "0.2.0"
 description = "Desktopovy launcher a testovaci nastroj pro hru Tideland"
 authors = ["Roman Svora"]
 edition = "2021"
@@ -29,6 +29,7 @@ chrono = { version = "0.4", features = ["clock"] }
 url = "2"
 futures-util = "0.3"
 base64 = "0.22"
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

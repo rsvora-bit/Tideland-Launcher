@@ -1,4 +1,4 @@
-use crate::config::{BrowserChoice, ProfileMode};
+use crate::config::{BenchmarkWindowSize, BrowserChoice, ProfileMode};
 use crate::error::AppError;
 use crate::platform;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,8 @@ pub struct BrowserLaunchResult {
     pub url: String,
     pub profile_mode: ProfileMode,
     pub benchmark_unbounded_fps: bool,
+    pub benchmark_disable_vsync: bool,
+    pub benchmark_window_size: BenchmarkWindowSize,
     pub pid: u32,
 }
 
@@ -28,7 +30,10 @@ pub fn validate_local_game_url(port: u16) -> Result<String, AppError> {
 
     let raw = format!("http://127.0.0.1:{port}/");
     let parsed = Url::parse(&raw).map_err(|err| {
-        AppError::invalid_input("Nepodařilo se sestavit platnou lokální URL hry.", err.to_string())
+        AppError::invalid_input(
+            "Nepodařilo se sestavit platnou lokální URL hry.",
+            err.to_string(),
+        )
     })?;
 
     if parsed.scheme() != "http"
@@ -111,9 +116,11 @@ pub fn build_launch_args(
     profile_mode: ProfileMode,
     isolated_profile_dir: &Path,
     benchmark_unbounded_fps: bool,
+    benchmark_disable_vsync: bool,
+    benchmark_window_size: BenchmarkWindowSize,
 ) -> Result<(String, Vec<OsString>), AppError> {
     let url = validate_local_game_url(port)?;
-    let mut args: Vec<OsString> = Vec::with_capacity(4);
+    let mut args: Vec<OsString> = Vec::with_capacity(6);
     args.push(OsString::from(format!("--app={url}")));
 
     if profile_mode == ProfileMode::Isolated {
@@ -126,9 +133,22 @@ pub fn build_launch_args(
         args.push(OsString::from("--disable-frame-rate-limit"));
     }
 
+    if benchmark_disable_vsync {
+        args.push(OsString::from("--disable-gpu-vsync"));
+    }
+
+    match benchmark_window_size {
+        BenchmarkWindowSize::Default => {}
+        BenchmarkWindowSize::W1280x720 => args.push(OsString::from("--window-size=1280,720")),
+        BenchmarkWindowSize::W1600x900 => args.push(OsString::from("--window-size=1600,900")),
+        BenchmarkWindowSize::W1920x1080 => args.push(OsString::from("--window-size=1920,1080")),
+        BenchmarkWindowSize::Maximized => args.push(OsString::from("--start-maximized")),
+    }
+
     Ok((url, args))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn launch_browser_app(
     app_data_dir: &Path,
     port: u16,
@@ -136,6 +156,8 @@ pub fn launch_browser_app(
     custom_browser_path: Option<&str>,
     profile_mode: ProfileMode,
     benchmark_unbounded_fps: bool,
+    benchmark_disable_vsync: bool,
+    benchmark_window_size: BenchmarkWindowSize,
 ) -> Result<BrowserLaunchResult, AppError> {
     let (browser_name, exe_path) =
         resolve_browser_executable(browser_choice, custom_browser_path)?;
@@ -155,6 +177,8 @@ pub fn launch_browser_app(
         profile_mode,
         &isolated_dir,
         benchmark_unbounded_fps,
+        benchmark_disable_vsync,
+        benchmark_window_size,
     )?;
 
     let child = Command::new(&exe_path).args(&args).spawn().map_err(|err| {
@@ -170,6 +194,8 @@ pub fn launch_browser_app(
         url,
         profile_mode,
         benchmark_unbounded_fps,
+        benchmark_disable_vsync,
+        benchmark_window_size,
         pid: child.id(),
     })
 }
@@ -179,13 +205,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_safe_args_with_spaces_and_czech_diacritics() {
-        let profile = PathBuf::from(r"C:\Users\Řehoř Novák\AppData\Local\TidelandLauncher\browser-profiles\isolated");
-        let (url, args) = build_launch_args(4173, ProfileMode::Isolated, &profile, true)
-            .expect("build args");
+    fn builds_safe_args_with_spaces_czech_diacritics_and_benchmark_flags() {
+        let profile = PathBuf::from(
+            r"C:\Users\Řehoř Novák\AppData\Local\TidelandLauncher\browser-profiles\isolated",
+        );
+        let (url, args) = build_launch_args(
+            4173,
+            ProfileMode::Isolated,
+            &profile,
+            true,
+            true,
+            BenchmarkWindowSize::W1920x1080,
+        )
+        .expect("build args");
 
         assert_eq!(url, "http://127.0.0.1:4173/");
-        assert_eq!(args.len(), 3);
+        assert_eq!(args.len(), 5);
         assert_eq!(args[0], OsString::from("--app=http://127.0.0.1:4173/"));
         assert_eq!(
             args[1],
@@ -194,6 +229,8 @@ mod tests {
             )
         );
         assert_eq!(args[2], OsString::from("--disable-frame-rate-limit"));
+        assert_eq!(args[3], OsString::from("--disable-gpu-vsync"));
+        assert_eq!(args[4], OsString::from("--window-size=1920,1080"));
     }
 
     #[test]

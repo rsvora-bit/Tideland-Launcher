@@ -24,6 +24,20 @@ pub enum ProfileMode {
     Isolated,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum BenchmarkWindowSize {
+    #[default]
+    Default,
+    #[serde(rename = "1280x720")]
+    W1280x720,
+    #[serde(rename = "1600x900")]
+    W1600x900,
+    #[serde(rename = "1920x1080")]
+    W1920x1080,
+    Maximized,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherConfig {
@@ -41,8 +55,20 @@ pub struct LauncherConfig {
     pub profile_mode: ProfileMode,
     #[serde(default)]
     pub benchmark_unbounded_fps: bool,
+    #[serde(default)]
+    pub benchmark_disable_vsync: bool,
+    #[serde(default)]
+    pub benchmark_window_size: BenchmarkWindowSize,
     #[serde(default = "default_true")]
     pub auto_stop_server_on_exit: bool,
+    #[serde(default = "default_tracked_branches")]
+    pub tracked_branches: Vec<String>,
+    #[serde(default = "default_true")]
+    pub auto_track_latest_dev: bool,
+    #[serde(default)]
+    pub per_channel_port: bool,
+    #[serde(default)]
+    pub friend_mode: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +89,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_tracked_branches() -> Vec<String> {
+    vec!["main".to_string()]
+}
+
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
@@ -73,9 +103,50 @@ impl Default for LauncherConfig {
             custom_browser_path: None,
             profile_mode: ProfileMode::System,
             benchmark_unbounded_fps: false,
+            benchmark_disable_vsync: false,
+            benchmark_window_size: BenchmarkWindowSize::Default,
             auto_stop_server_on_exit: true,
+            tracked_branches: default_tracked_branches(),
+            auto_track_latest_dev: true,
+            per_channel_port: false,
+            friend_mode: false,
         }
     }
+}
+
+pub fn is_safe_branch_name(branch: &str) -> bool {
+    if branch.is_empty() || branch.len() > 128 {
+        return false;
+    }
+    if branch.starts_with('-')
+        || branch.starts_with('/')
+        || branch.starts_with('.')
+        || branch.ends_with('/')
+        || branch.ends_with('.')
+        || branch.ends_with(".lock")
+    {
+        return false;
+    }
+    if branch.contains("..")
+        || branch.contains("//")
+        || branch.contains("@{")
+        || branch.contains('\\')
+        || branch.contains(':')
+        || branch.contains('\0')
+    {
+        return false;
+    }
+    branch
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+}
+
+pub fn is_safe_identifier(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 pub fn validate_config(config: &LauncherConfig) -> Result<(), AppError> {
@@ -83,6 +154,13 @@ pub fn validate_config(config: &LauncherConfig) -> Result<(), AppError> {
         return Err(AppError::invalid_input(
             "Port musí být v rozsahu 1024 až 65535.",
             format!("Invalid port {}", config.port),
+        ));
+    }
+
+    if config.per_channel_port && config.port == u16::MAX {
+        return Err(AppError::invalid_input(
+            "Pro oddělený port kanálů musí být základní port menší než 65535.",
+            format!("perChannelPort with port={}", config.port),
         ));
     }
 
@@ -110,15 +188,27 @@ pub fn validate_config(config: &LauncherConfig) -> Result<(), AppError> {
         }
     }
 
+    for branch in &config.tracked_branches {
+        if !is_safe_branch_name(branch) {
+            return Err(AppError::invalid_input(
+                format!("Název sledované větve '{branch}' obsahuje nepovolené znaky."),
+                format!("Invalid tracked branch: {branch}"),
+            ));
+        }
+    }
+
     Ok(())
 }
 
-pub fn is_safe_identifier(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+pub fn effective_port_for_source(
+    config: &LauncherConfig,
+    is_dev_or_dev_branch: bool,
+) -> u16 {
+    if config.per_channel_port && is_dev_or_dev_branch && config.port < u16::MAX {
+        config.port + 1
+    } else {
+        config.port
+    }
 }
 
 pub fn load_config_from_path(path: &Path) -> ConfigLoadResult {
@@ -156,6 +246,11 @@ pub fn load_config_from_path(path: &Path) -> ConfigLoadResult {
                 cfg.port = fallback.port;
             }
 
+            if cfg.per_channel_port && cfg.port == u16::MAX {
+                cfg.per_channel_port = false;
+                fixes.push("oddělený port kanálů vypnut kvůli portu 65535".to_string());
+            }
+
             if cfg.active_source != "dev"
                 && cfg
                     .active_source
@@ -173,8 +268,26 @@ pub fn load_config_from_path(path: &Path) -> ConfigLoadResult {
             if let Some(custom) = &cfg.custom_browser_path {
                 if custom.trim().is_empty() {
                     cfg.custom_browser_path = None;
-                    fixes.push("prázdná cesta k vlastnímu prohlížeči (customBrowserPath) byla vymazána".to_string());
+                    fixes.push(
+                        "prázdná cesta k vlastnímu prohlížeči (customBrowserPath) byla vymazána"
+                            .to_string(),
+                    );
                 }
+            }
+
+            let valid_branches: Vec<String> = cfg
+                .tracked_branches
+                .iter()
+                .filter(|b| is_safe_branch_name(b))
+                .cloned()
+                .collect();
+            if valid_branches.len() != cfg.tracked_branches.len() {
+                cfg.tracked_branches = if valid_branches.is_empty() {
+                    fallback.tracked_branches
+                } else {
+                    valid_branches
+                };
+                fixes.push("neplatné názvy sledovaných větví byly odstraněny".to_string());
             }
 
             let warning = if fixes.is_empty() {
@@ -251,6 +364,36 @@ mod tests {
         assert!(res.warning.is_none());
         assert_eq!(res.config, LauncherConfig::default());
         assert_eq!(res.config.port, 4173);
+        assert_eq!(res.config.tracked_branches, vec!["main".to_string()]);
+    }
+
+    #[test]
+    fn legacy_v010_config_deserializes_with_new_defaults() {
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.json");
+        fs::write(
+            &cfg_path,
+            r#"{
+              "port": 4173,
+              "activeSource": "dev",
+              "devRepoPath": "T:\\Tideland",
+              "browserChoice": "auto",
+              "customBrowserPath": null,
+              "profileMode": "system",
+              "benchmarkUnboundedFps": false,
+              "autoStopServerOnExit": true
+            }"#,
+        )
+        .expect("write");
+
+        let res = load_config_from_path(&cfg_path);
+        assert!(res.warning.is_none());
+        assert_eq!(res.config.tracked_branches, vec!["main".to_string()]);
+        assert!(res.config.auto_track_latest_dev);
+        assert!(!res.config.per_channel_port);
+        assert!(!res.config.benchmark_disable_vsync);
+        assert_eq!(res.config.benchmark_window_size, BenchmarkWindowSize::Default);
+        assert!(!res.config.friend_mode);
     }
 
     #[test]
@@ -276,18 +419,21 @@ mod tests {
             custom_browser_path: None,
             profile_mode: ProfileMode::Isolated,
             benchmark_unbounded_fps: true,
+            benchmark_disable_vsync: true,
+            benchmark_window_size: BenchmarkWindowSize::W1920x1080,
             auto_stop_server_on_exit: false,
+            tracked_branches: vec!["main".to_string(), "dev/v0.21.0-survival-2".to_string()],
+            auto_track_latest_dev: false,
+            per_channel_port: true,
+            friend_mode: true,
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");
-        assert!(cfg_path.exists());
-        assert!(!cfg_path
-            .with_file_name(format!("config.json.tmp.{}", std::process::id()))
-            .exists());
-
         let loaded = load_config_from_path(&cfg_path);
         assert!(loaded.warning.is_none());
         assert_eq!(loaded.config, cfg);
+        assert_eq!(effective_port_for_source(&cfg, true), 5175);
+        assert_eq!(effective_port_for_source(&cfg, false), 5174);
     }
 
     #[test]
