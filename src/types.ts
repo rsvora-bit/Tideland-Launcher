@@ -118,12 +118,6 @@ export interface LogEntry {
   message: string;
 }
 
-export interface BuildLogEvent {
-  stream: string;
-  line: string;
-  timestamp: string;
-}
-
 export interface BuildStatusEvent {
   running: boolean;
   success: boolean | null;

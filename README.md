@@ -1,4 +1,4 @@
-# Tideland Launcher v0.1.0
+# Tideland Launcher v0.1.1
 
 Desktopový launcher a testovací nástroj pro hru **Tideland** (`rsvora-bit/Tideland`) postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
 
@@ -45,7 +45,7 @@ npx tauri build
 
 Výstupní instalátory po `npx tauri build` najdeš v `src-tauri/target/release/bundle/`.
 
-## Funkce v Etapě 1 (v0.1.0)
+## Funkce v Etapě 1 (v0.1.1)
 
 - **Hlavní obrazovka:** přehled aktivního kanálu (Dev build vs. nainstalované verze), kontrola commitu a data buildu, náhled pozadí `coast.webp` (pokud ho aktivní build obsahuje), bezpečně renderovaný přehled **Novinky** z `CHANGELOG.md` nebo release notes.
 - **Knihovna verzí:**

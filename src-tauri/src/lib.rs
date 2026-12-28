@@ -244,18 +244,27 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
             })
     };
 
-    let dev_status = inspect_dev_repo(config.dev_repo_path.as_deref());
-    let versions = list_installed_versions(&state.versions_dir())?;
-    let backups = list_backups(&state.backups_dir())?;
-    let browsers = platform::detect_browsers()?;
-    let changelog = if dev_status.valid {
-        config
-            .dev_repo_path
-            .as_deref()
-            .and_then(|p| read_dev_changelog(Path::new(p)).ok().flatten())
-    } else {
-        None
-    };
+    let dev_repo_path = config.dev_repo_path.clone();
+    let versions_dir = state.versions_dir();
+    let backups_dir = state.backups_dir();
+
+    let (dev_status, versions, backups, browsers, changelog) =
+        tokio::task::spawn_blocking(move || -> Result<_, AppError> {
+            let dev_status = inspect_dev_repo(dev_repo_path.as_deref());
+            let versions = list_installed_versions(&versions_dir)?;
+            let backups = list_backups(&backups_dir)?;
+            let browsers = platform::detect_browsers()?;
+            let changelog = if dev_status.valid {
+                dev_repo_path
+                    .as_deref()
+                    .and_then(|p| read_dev_changelog(Path::new(p)).ok().flatten())
+            } else {
+                None
+            };
+            Ok((dev_status, versions, backups, browsers, changelog))
+        })
+        .await
+        .map_err(|err| AppError::io("Chyba při načítání stavu launcheru na pozadí.", err))??;
 
     let build_running = state.active_build.lock().await.is_some();
     let config_warning = state
@@ -330,6 +339,8 @@ async fn select_dev_repo(
     validate_dev_repo_dir(&repo_path)?;
 
     let mut cfg = read_config_clone(&state)?;
+    let previous_dev_path = cfg.dev_repo_path.clone();
+    let active_is_dev = cfg.active_source == "dev";
     cfg.dev_repo_path = Some(trimmed.clone());
     save_config_atomic(&state.config_path, &cfg)?;
     {
@@ -339,19 +350,37 @@ async fn select_dev_repo(
         *guard = cfg;
     }
 
+    if active_is_dev && previous_dev_path.as_deref() != Some(trimmed.as_str()) {
+        let mut srv_guard = state.server.lock().await;
+        if let Some(handle) = srv_guard.take() {
+            let old_port = handle.port;
+            handle.stop().await;
+            state.append_log(
+                Some(&app),
+                "info",
+                &format!("Server na portu {old_port} zastaven kvůli změně dev repozitáře."),
+            );
+        }
+    }
+
     state.append_log(
         Some(&app),
         "info",
         &format!("Nastaven dev repozitář Tideland: {trimmed}"),
     );
 
-    Ok(inspect_dev_repo(Some(&trimmed)))
+    tokio::task::spawn_blocking(move || inspect_dev_repo(Some(&trimmed)))
+        .await
+        .map_err(|err| AppError::io("Chyba při kontrole dev repozitáře.", err))
 }
 
 #[tauri::command]
 async fn refresh_dev_status(state: State<'_, AppState>) -> Result<DevRepoStatus, AppError> {
     let cfg = read_config_clone(&state)?;
-    Ok(inspect_dev_repo(cfg.dev_repo_path.as_deref()))
+    let path = cfg.dev_repo_path;
+    tokio::task::spawn_blocking(move || inspect_dev_repo(path.as_deref()))
+        .await
+        .map_err(|err| AppError::io("Chyba při obnovení stavu dev repozitáře.", err))
 }
 
 #[tauri::command]
@@ -537,17 +566,26 @@ async fn import_zip_version(
     custom_name: Option<String>,
 ) -> Result<InstalledVersion, AppError> {
     let path = PathBuf::from(zip_path.trim());
-    let installed = import_zip_build(
-        &path,
-        &state.versions_dir(),
-        custom_name,
-        None,
-        VersionSource::Zip,
-        None,
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .map(ToString::to_string),
-    )?;
+    let versions_dir = state.versions_dir();
+    let asset_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(ToString::to_string);
+
+    let installed = tokio::task::spawn_blocking(move || {
+        import_zip_build(
+            &path,
+            &versions_dir,
+            custom_name,
+            None,
+            VersionSource::Zip,
+            None,
+            asset_name,
+        )
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při rozbalování .zip buildu na pozadí.", err))??;
+
     state.append_log(
         Some(&app),
         "info",

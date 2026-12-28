@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use url::Url;
 use zip::ZipArchive;
@@ -16,6 +17,17 @@ const MAX_ZIP_TOTAL_BYTES: u64 = 1_073_741_824; // 1 GiB
 const MAX_ZIP_SINGLE_FILE_BYTES: u64 = 268_435_456; // 256 MiB
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/rsvora-bit/Tideland/releases?per_page=15";
+const LAUNCHER_USER_AGENT: &str = "Tideland-Launcher/0.1.1";
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_unique_tag() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -136,7 +148,8 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
         }
 
         if let Ok(raw) = fs::read_to_string(&meta_path) {
-            if let Ok(meta) = serde_json::from_str::<VersionMetadataFile>(&raw) {
+            let clean_raw = raw.trim_start_matches('\u{FEFF}');
+            if let Ok(meta) = serde_json::from_str::<VersionMetadataFile>(clean_raw) {
                 list.push(InstalledVersion {
                     id: meta.id,
                     name: meta.name,
@@ -196,7 +209,7 @@ pub fn import_zip_build(
         .unwrap_or_else(|| raw_name.clone());
 
     let safe_id = allocate_unique_version_id(versions_root, &raw_name);
-    let staging_dir = versions_root.join(format!(".tmp-extract-{}-{}", safe_id, std::process::id()));
+    let staging_dir = versions_root.join(format!(".tmp-extract-{}-{}", safe_id, next_unique_tag()));
     if staging_dir.exists() {
         let _ = fs::remove_dir_all(&staging_dir);
     }
@@ -238,7 +251,7 @@ pub fn import_zip_build(
 
         let meta_json = serde_json::to_string_pretty(&meta)
             .map_err(|err| AppError::io("Nepodařilo se serializovat meta.json verze.", err))?;
-        let meta_tmp = target_dir.join("meta.json.tmp");
+        let meta_tmp = target_dir.join(format!("meta.json.tmp.{}", next_unique_tag()));
         let meta_final = target_dir.join("meta.json");
         fs::write(&meta_tmp, meta_json.as_bytes())
             .and_then(|_| fs::rename(&meta_tmp, &meta_final))
@@ -294,7 +307,7 @@ pub fn extract_zip_reader_safely<R: Read + Seek>(
 
         let raw_name = entry.name().to_string();
         if raw_name.starts_with('/')
-            || raw_name.starts_with('\\')
+            || raw_name.contains('\\')
             || raw_name.contains("..")
             || raw_name.contains(':')
             || raw_name.contains('\0')
@@ -400,8 +413,39 @@ fn detect_extracted_dist_root(staging_dir: &Path) -> Result<PathBuf, AppError> {
     if nested_dist.join("index.html").is_file() {
         return Ok(nested_dist);
     }
+
+    // Also allow a single wrapper directory (e.g. `Tideland-v0.20/dist/index.html` or `Tideland-v0.20/index.html`).
+    if let Ok(entries) = fs::read_dir(staging_dir) {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut has_other_files = false;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str == "__MACOSX" || name_str == ".DS_Store" {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.is_file() {
+                has_other_files = true;
+            }
+        }
+        if !has_other_files && dirs.len() == 1 {
+            if let Some(wrapper) = dirs.into_iter().next() {
+                let wrapper_dist = wrapper.join("dist");
+                if wrapper_dist.join("index.html").is_file() {
+                    return Ok(wrapper_dist);
+                }
+                if wrapper.join("index.html").is_file() {
+                    return Ok(wrapper);
+                }
+            }
+        }
+    }
+
     Err(AppError::invalid_input(
-        "Archiv neobsahuje soubor index.html ani v kořeni, ani v podsložce dist/.",
+        "Archiv neobsahuje soubor index.html ani v kořeni, v podsložce dist/, ani v jedné obalové složce.",
         format!("Checked {}", staging_dir.display()),
     ))
 }
@@ -478,7 +522,7 @@ pub async fn fetch_github_releases(
 ) -> Result<Vec<GithubReleaseInfo>, AppError> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent("Tideland-Launcher/0.1.0")
+        .user_agent(LAUNCHER_USER_AGENT)
         .build()
         .map_err(|err| AppError::network("Nepodařilo se inicializovat HTTP klienta.", err.to_string()))?;
 
@@ -587,7 +631,7 @@ pub async fn download_github_release_asset(
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(300))
         .redirect(policy)
-        .user_agent("Tideland-Launcher/0.1.0")
+        .user_agent(LAUNCHER_USER_AGENT)
         .build()
         .map_err(|err| AppError::network("Nepodařilo se vytvořit HTTP klienta pro stahování.", err.to_string()))?;
 
@@ -606,14 +650,16 @@ pub async fn download_github_release_asset(
     }
 
     let total_bytes = resp.content_length();
-    let tmp_zip = versions_root.join(format!(".tmp-dl-{}.zip", std::process::id()));
+    let tmp_zip = versions_root.join(format!(".tmp-dl-{}.zip", next_unique_tag()));
     let _ = fs::remove_file(&tmp_zip);
 
-    let download_res: Result<(), AppError> = async {
+    let download_res: Result<u64, AppError> = async {
         let mut out = fs::File::create(&tmp_zip)
             .map_err(|err| AppError::io("Nepodařilo se vytvořit dočasný soubor pro stažení.", err))?;
         let mut downloaded: u64 = 0;
         let mut stream = resp.bytes_stream();
+        let mut last_emit = Instant::now() - Duration::from_millis(200);
+        let mut last_percent: Option<u8> = None;
 
         while let Some(chunk_res) = stream.next().await {
             let chunk = chunk_res.map_err(|err| {
@@ -633,51 +679,68 @@ pub async fn download_github_release_asset(
                 .filter(|&t| t > 0)
                 .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
 
-            let _ = app.emit(
-                "download-progress",
-                DownloadProgressEvent {
-                    tag_name: tag_name.to_string(),
-                    asset_name: asset_name.to_string(),
-                    downloaded_bytes: downloaded,
-                    total_bytes,
-                    percent,
-                    phase: "downloading".to_string(),
-                },
-            );
+            if percent != last_percent || last_emit.elapsed() >= Duration::from_millis(100) {
+                last_percent = percent;
+                last_emit = Instant::now();
+                let _ = app.emit(
+                    "download-progress",
+                    DownloadProgressEvent {
+                        tag_name: tag_name.to_string(),
+                        asset_name: asset_name.to_string(),
+                        downloaded_bytes: downloaded,
+                        total_bytes,
+                        percent,
+                        phase: "downloading".to_string(),
+                    },
+                );
+            }
         }
 
         out.sync_all()
             .map_err(|err| AppError::io("Nepodařilo se uložit stažený .zip soubor.", err))?;
-        Ok(())
+        Ok(downloaded)
     }
     .await;
 
-    if let Err(err) = download_res {
-        let _ = fs::remove_file(&tmp_zip);
-        return Err(err);
-    }
+    let downloaded_bytes = match download_res {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_zip);
+            return Err(err);
+        }
+    };
 
     let _ = app.emit(
         "download-progress",
         DownloadProgressEvent {
             tag_name: tag_name.to_string(),
             asset_name: asset_name.to_string(),
-            downloaded_bytes: total_bytes.unwrap_or(0),
+            downloaded_bytes,
             total_bytes,
             percent: Some(100),
             phase: "extracting".to_string(),
         },
     );
 
-    let import_res = import_zip_build(
-        &tmp_zip,
-        versions_root,
-        Some(release_name.to_string()),
-        Some(tag_name.to_string()),
-        VersionSource::Github,
-        Some(tag_name.to_string()),
-        Some(asset_name.to_string()),
-    );
+    let tmp_zip_for_import = tmp_zip.clone();
+    let versions_root_owned = versions_root.to_path_buf();
+    let release_name_owned = release_name.to_string();
+    let tag_name_owned = tag_name.to_string();
+    let asset_name_owned = asset_name.to_string();
+
+    let import_res = tokio::task::spawn_blocking(move || {
+        import_zip_build(
+            &tmp_zip_for_import,
+            &versions_root_owned,
+            Some(release_name_owned),
+            Some(tag_name_owned.clone()),
+            VersionSource::Github,
+            Some(tag_name_owned),
+            Some(asset_name_owned),
+        )
+    })
+    .await
+    .map_err(|err| AppError::io("Selhalo rozbalení staženého buildu na vlákně.", err))?;
 
     let _ = fs::remove_file(&tmp_zip);
 
@@ -687,7 +750,7 @@ pub async fn download_github_release_asset(
             DownloadProgressEvent {
                 tag_name: tag_name.to_string(),
                 asset_name: asset_name.to_string(),
-                downloaded_bytes: total_bytes.unwrap_or(0),
+                downloaded_bytes,
                 total_bytes,
                 percent: Some(100),
                 phase: "done".to_string(),
@@ -912,5 +975,80 @@ mod tests {
         )
         .is_err());
         assert!(validate_github_download_url("https://evil.example.com/dist.zip").is_err());
+    }
+
+    #[test]
+    fn rejects_backslash_inside_zip_entry_name() {
+        let dir = tempdir().expect("tempdir");
+        let zip_path = dir.path().join("backslash.zip");
+        let versions_root = dir.path().join("versions");
+
+        write_test_zip(
+            &zip_path,
+            &[
+                ("index.html", b"<html>ok</html>"),
+                ("assets\\evil.txt", b"bad"),
+            ],
+        );
+
+        let err = import_zip_build(
+            &zip_path,
+            &versions_root,
+            None,
+            None,
+            VersionSource::Zip,
+            None,
+            None,
+        )
+        .expect_err("backslash in entry must fail");
+        assert_eq!(err.code, "ZIP_SLIP");
+    }
+
+    #[test]
+    fn imports_zip_wrapped_in_single_top_folder() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+
+        let zip_wrapped = dir.path().join("wrapped-dist.zip");
+        write_test_zip(
+            &zip_wrapped,
+            &[
+                ("Tideland-v0.20/dist/index.html", b"<html>wrapped-dist</html>"),
+                ("Tideland-v0.20/dist/assets/tree.glb", b"glb"),
+            ],
+        );
+
+        let installed = import_zip_build(
+            &zip_wrapped,
+            &versions_root,
+            Some("v0.20-wrapped".to_string()),
+            Some("0.20.0".to_string()),
+            VersionSource::Zip,
+            None,
+            None,
+        )
+        .expect("import wrapped dist");
+        assert!(Path::new(&installed.dist_path).join("index.html").is_file());
+        assert!(Path::new(&installed.dist_path)
+            .join("assets")
+            .join("tree.glb")
+            .is_file());
+
+        let zip_wrapped_direct = dir.path().join("wrapped-direct.zip");
+        write_test_zip(
+            &zip_wrapped_direct,
+            &[("Tideland-v0.21/index.html", b"<html>wrapped-direct</html>")],
+        );
+        let installed2 = import_zip_build(
+            &zip_wrapped_direct,
+            &versions_root,
+            Some("v0.21-wrapped".to_string()),
+            Some("0.21.0".to_string()),
+            VersionSource::Zip,
+            None,
+            None,
+        )
+        .expect("import wrapped direct");
+        assert!(Path::new(&installed2.dist_path).join("index.html").is_file());
     }
 }

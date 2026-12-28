@@ -3,7 +3,6 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AppError,
   BrowserLaunchResult,
-  BuildLogEvent,
   BuildStatusEvent,
   ChangelogPreview,
   DevRepoStatus,
@@ -92,8 +91,6 @@ export const launcherApi = {
 
   onLog: (cb: (entry: LogEntry) => void): Promise<UnlistenFn> =>
     listen<LogEntry>('launcher-log', (e) => cb(e.payload)),
-  onBuildLog: (cb: (ev: BuildLogEvent) => void): Promise<UnlistenFn> =>
-    listen<BuildLogEvent>('build-log', (e) => cb(e.payload)),
   onBuildStatus: (cb: (ev: BuildStatusEvent) => void): Promise<UnlistenFn> =>
     listen<BuildStatusEvent>('build-status', (e) => cb(e.payload)),
   onDownloadProgress: (

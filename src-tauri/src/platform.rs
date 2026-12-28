@@ -214,7 +214,11 @@ pub fn kill_process_tree(pid: u32) -> Result<(), AppError> {
         }
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         // Process may already have exited right before taskkill ran.
-        if stderr.contains("not found") || stderr.contains("nebyl nalezen") {
+        // Exit code 128 on Windows taskkill indicates the target PID no longer exists (locale-independent).
+        if output.status.code() == Some(128)
+            || stderr.contains("not found")
+            || stderr.contains("nebyl nalezen")
+        {
             return Ok(());
         }
         Err(AppError::new(

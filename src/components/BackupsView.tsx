@@ -6,6 +6,7 @@ interface BackupsViewProps {
   loading: boolean;
   error: string | null;
   backups: SaveBackupEntry[];
+  dataDir: string;
   onImportBackup: () => void;
   onExportBackup: (entry: SaveBackupEntry) => void;
   onRequestDeleteBackup: (entry: SaveBackupEntry) => void;
@@ -19,6 +20,7 @@ export function BackupsView({
   loading,
   error,
   backups,
+  dataDir,
   onImportBackup,
   onExportBackup,
   onRequestDeleteBackup,
@@ -26,6 +28,10 @@ export function BackupsView({
   onRetry,
 }: BackupsViewProps) {
   const [copied, setCopied] = useState(false);
+
+  const backupsDirDisplay = dataDir
+    ? `${dataDir}${dataDir.includes('/') ? '/' : '\\'}save-backups`
+    : '%LOCALAPPDATA%\\TidelandLauncher\\save-backups';
 
   const handleCopySnippet = async () => {
     try {
@@ -44,7 +50,7 @@ export function BackupsView({
           <h1 className="view-title">Savy &amp; Zálohy</h1>
           <p className="view-subtitle">
             Bezpečná správa exportovaných <code>.json</code> savů v{' '}
-            <code>%LOCALAPPDATA%\TidelandLauncher\save-backups</code>.
+            <code>{backupsDirDisplay}</code>.
           </p>
         </div>
         <div className="inline-group">
@@ -78,7 +84,8 @@ export function BackupsView({
         <p className="field-hint" style={{ margin: '8px 0 0' }}>
           Pro sloty 2 až 5 stačí v příkazu změnit koncové číslo (např.{' '}
           <code>tideland:save:v1:slot:2</code>), vložit obsah do souboru <code>save.json</code> a
-          naimportovat ho sem.
+          naimportovat ho sem. <strong>Poznámka pro v0.21+:</strong> novější verze hry už mají
+          tlačítka Export / Import <code>.json</code> přímo v menu hry.
         </p>
       </section>
 

@@ -10,6 +10,7 @@ interface ActionDockProps {
   config: LauncherConfig;
   server: ServerStatus;
   devStatus: DevRepoStatus;
+  activeVersionExists: boolean;
   buildRunning: boolean;
   downloadProgress: DownloadProgressEvent | null;
   launching: boolean;
@@ -28,6 +29,7 @@ export function ActionDock({
   config,
   server,
   devStatus,
+  activeVersionExists,
   buildRunning,
   downloadProgress,
   launching,
@@ -43,6 +45,17 @@ export function ActionDock({
 }: ActionDockProps) {
   const needsDevBuild =
     config.activeSource === 'dev' && devStatus.valid && !devStatus.distReady;
+
+  const playDisabledReason =
+    config.activeSource === 'dev'
+      ? !devStatus.configured
+        ? 'Nejprve vyberte složku dev repozitáře Tideland v Nastavení nebo na Hlavní obrazovce.'
+        : !devStatus.valid
+          ? devStatus.validationError ?? 'Vybraná složka dev repozitáře není platná.'
+          : null
+      : !activeVersionExists
+        ? 'Vybraná verze hry v knihovně chybí. Vyberte jiný kanál.'
+        : null;
 
   const nextProfile: ProfileMode =
     config.profileMode === 'system' ? 'isolated' : 'system';
@@ -134,7 +147,11 @@ export function ActionDock({
           <button
             type="button"
             className="btn-play"
-            disabled={launching}
+            disabled={launching || playDisabledReason !== null}
+            title={
+              playDisabledReason ??
+              'Spustit lokální server a otevřít hru v prohlížeči (--app)'
+            }
             onClick={onPlay}
           >
             {launching ? 'SPOUŠTÍM…' : 'HRÁT'}

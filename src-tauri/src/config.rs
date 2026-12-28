@@ -145,33 +145,50 @@ pub fn load_config_from_path(path: &Path) -> ConfigLoadResult {
     let clean_raw = raw.trim_start_matches('\u{FEFF}');
     match serde_json::from_str::<LauncherConfig>(clean_raw) {
         Ok(mut cfg) => {
-            if validate_config(&cfg).is_err() {
-                let fallback = LauncherConfig::default();
-                let invalid_port = cfg.port;
-                cfg.port = if cfg.port < 1024 {
-                    fallback.port
-                } else {
-                    cfg.port
-                };
-                if cfg.active_source != "dev"
-                    && cfg
-                        .active_source
-                        .strip_prefix("version:")
-                        .map(is_safe_identifier)
-                        != Some(true)
-                {
-                    cfg.active_source = fallback.active_source;
-                }
-                return ConfigLoadResult {
-                    config: cfg,
-                    warning: Some(format!(
-                        "Konfigurace obsahovala neplatné hodnoty (port={invalid_port}); bezpečně opraveno na výchozí."
-                    )),
-                };
+            let mut fixes: Vec<String> = Vec::new();
+            let fallback = LauncherConfig::default();
+
+            if cfg.port < 1024 {
+                fixes.push(format!(
+                    "neplatný port {} nahrazen výchozím {}",
+                    cfg.port, fallback.port
+                ));
+                cfg.port = fallback.port;
             }
+
+            if cfg.active_source != "dev"
+                && cfg
+                    .active_source
+                    .strip_prefix("version:")
+                    .map(is_safe_identifier)
+                    != Some(true)
+            {
+                fixes.push(format!(
+                    "neplatný aktivní zdroj '{}' nahrazen výchozím",
+                    cfg.active_source
+                ));
+                cfg.active_source = fallback.active_source;
+            }
+
+            if let Some(custom) = &cfg.custom_browser_path {
+                if custom.trim().is_empty() {
+                    cfg.custom_browser_path = None;
+                    fixes.push("prázdná cesta k vlastnímu prohlížeči (customBrowserPath) byla vymazána".to_string());
+                }
+            }
+
+            let warning = if fixes.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "Konfigurace obsahovala neplatné hodnoty a byla bezpečně opravena: {}.",
+                    fixes.join("; ")
+                ))
+            };
+
             ConfigLoadResult {
                 config: cfg,
-                warning: None,
+                warning,
             }
         }
         Err(err) => ConfigLoadResult {
@@ -283,5 +300,23 @@ mod tests {
         let res = load_config_from_path(&cfg_path);
         assert!(res.warning.is_none());
         assert_eq!(res.config.port, 5174);
+    }
+
+    #[test]
+    fn repairs_blank_custom_browser_path_with_accurate_warning() {
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.json");
+        fs::write(
+            &cfg_path,
+            r#"{"port":4173,"activeSource":"dev","customBrowserPath":"   "}"#,
+        )
+        .expect("write");
+
+        let res = load_config_from_path(&cfg_path);
+        assert_eq!(res.config.custom_browser_path, None);
+        assert_eq!(res.config.port, 4173);
+        let warn = res.warning.expect("warning expected");
+        assert!(warn.contains("customBrowserPath"));
+        assert!(!warn.contains("port="));
     }
 }

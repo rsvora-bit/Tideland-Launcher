@@ -5,8 +5,10 @@ use serde_json::Value;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_SAVE_JSON_BYTES: u64 = 20 * 1024 * 1024;
+static BACKUP_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +169,8 @@ fn resolve_backup_path(backups_root: &Path, id: &str) -> Result<PathBuf, AppErro
         || id.contains("..")
         || id.contains('/')
         || id.contains('\\')
+        || id.contains(':')
+        || id.contains('\0')
         || !id.to_ascii_lowercase().ends_with(".json")
     {
         return Err(AppError::invalid_input(
@@ -174,7 +178,34 @@ fn resolve_backup_path(backups_root: &Path, id: &str) -> Result<PathBuf, AppErro
             id.to_string(),
         ));
     }
-    Ok(backups_root.join(id))
+
+    if !backups_root.is_dir() {
+        return Err(AppError::not_found(
+            "Složka záloh savů neexistuje.",
+            backups_root.display().to_string(),
+        ));
+    }
+
+    let canon_root = fs::canonicalize(backups_root)
+        .map_err(|err| AppError::io("Nepodařilo se ověřit složku záloh.", err))?;
+    let candidate = canon_root.join(id);
+    if !candidate.exists() {
+        return Err(AppError::not_found(
+            "Požadovaná záloha už neexistuje.",
+            candidate.display().to_string(),
+        ));
+    }
+
+    let canon_target = fs::canonicalize(&candidate)
+        .map_err(|err| AppError::io("Nepodařilo se ověřit cestu zálohy.", err))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(AppError::invalid_input(
+            "Cesta zálohy míří mimo povolenou složku.",
+            canon_target.display().to_string(),
+        ));
+    }
+
+    Ok(canon_target)
 }
 
 fn inspect_backup_file(path: &Path) -> Result<SaveBackupEntry, AppError> {
@@ -305,9 +336,10 @@ fn write_file_atomically(dest_path: &Path, bytes: &[u8]) -> Result<(), AppError>
         fs::create_dir_all(parent)
             .map_err(|err| AppError::io("Nepodařilo se vytvořit cílovou složku.", err))?;
     }
+    let seq = BACKUP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = match dest_path.file_name().and_then(|n| n.to_str()) {
-        Some(name) => format!("{name}.tmp.{}", std::process::id()),
-        None => format!("backup.json.tmp.{}", std::process::id()),
+        Some(name) => format!("{name}.tmp.{}.{seq}", std::process::id()),
+        None => format!("backup.json.tmp.{}.{seq}", std::process::id()),
     };
     let tmp_path = dest_path.with_file_name(tmp_name);
     {
@@ -381,5 +413,23 @@ mod tests {
 
         let err = import_backup(&src_file, &backups_dir).expect_err("must reject invalid json");
         assert_eq!(err.code, "INVALID_INPUT");
+    }
+
+    #[test]
+    fn rejects_backup_ids_with_colon_or_traversal() {
+        let dir = tempdir().expect("tempdir");
+        let backups_dir = dir.path().join("save-backups");
+        fs::create_dir_all(&backups_dir).expect("mkdir");
+
+        let colon_err = delete_backup(&backups_dir, "C:slot1.json").expect_err("colon rejected");
+        assert_eq!(colon_err.code, "INVALID_INPUT");
+
+        let ads_err =
+            export_backup(&backups_dir, "slot1.json::$DATA", &dir.path().join("out.json"))
+                .expect_err("ads colon rejected");
+        assert_eq!(ads_err.code, "INVALID_INPUT");
+
+        let trav_err = delete_backup(&backups_dir, "../other.json").expect_err("traversal rejected");
+        assert_eq!(trav_err.code, "INVALID_INPUT");
     }
 }

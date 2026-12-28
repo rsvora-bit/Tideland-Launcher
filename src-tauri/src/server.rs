@@ -56,7 +56,7 @@ impl ServerHandle {
         }
         if let Some(handle) = self.join_handle.take() {
             let mut handle = handle;
-            if tokio::time::timeout(std::time::Duration::from_secs(3), &mut handle)
+            if tokio::time::timeout(std::time::Duration::from_millis(500), &mut handle)
                 .await
                 .is_err()
             {
@@ -198,13 +198,47 @@ async fn serve_asset(State(state): State<ServerState>, req: Request<Body>) -> Re
         Err(_) => return (StatusCode::NOT_FOUND, "404 Not Found").into_response(),
     };
 
-    let size = file.metadata().await.map(|m| m.len()).ok();
+    let meta = file.metadata().await.ok();
+    let size = meta.as_ref().map(|m| m.len());
     let mime = mime_for_path(&canonical_target);
     let is_html = canonical_target
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
         .unwrap_or(false);
+
+    let etag = if !is_html {
+        meta.as_ref().and_then(compute_etag)
+    } else {
+        None
+    };
+
+    if let Some(tag) = &etag {
+        let if_none_match = req
+            .headers()
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok());
+        if let Some(header_val) = if_none_match {
+            if etag_matches(header_val, tag) {
+                let mut not_mod = Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header(
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("no-cache"),
+                    )
+                    .header(
+                        header::X_CONTENT_TYPE_OPTIONS,
+                        HeaderValue::from_static("nosniff"),
+                    );
+                if let Ok(etag_val) = HeaderValue::from_str(tag) {
+                    not_mod = not_mod.header(header::ETAG, etag_val);
+                }
+                return not_mod
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::NOT_MODIFIED.into_response());
+            }
+        }
+    }
 
     let mut builder = Response::builder()
         .status(StatusCode::OK)
@@ -219,6 +253,13 @@ async fn serve_asset(State(state): State<ServerState>, req: Request<Body>) -> Re
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache, no-store, must-revalidate"),
         );
+    } else {
+        builder = builder.header(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        if let Some(tag) = &etag {
+            if let Ok(etag_val) = HeaderValue::from_str(tag) {
+                builder = builder.header(header::ETAG, etag_val);
+            }
+        }
     }
 
     if let Some(len) = size {
@@ -310,6 +351,29 @@ pub async fn resolve_safe_request(canonical_root: &Path, raw_uri_path: &str) -> 
 
 fn has_file_extension(segment: &str) -> bool {
     segment.contains('.')
+}
+
+fn compute_etag(meta: &std::fs::Metadata) -> Option<String> {
+    let len = meta.len();
+    let nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(format!("\"{len:x}-{nanos:x}\""))
+}
+
+fn etag_matches(header_val: &str, expected: &str) -> bool {
+    let trimmed = header_val.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    trimmed.split(',').any(|part| {
+        let candidate = part.trim();
+        let stripped = candidate.strip_prefix("W/").unwrap_or(candidate).trim();
+        stripped == expected
+    })
 }
 
 pub fn mime_for_path(path: &Path) -> &'static str {
@@ -436,6 +500,36 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("model/gltf-binary")
         );
+        assert_eq!(
+            glb_resp
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+        let glb_etag = glb_resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("ETag header on non-HTML asset")
+            .to_string();
+
+        let not_modified_resp = client
+            .get(format!("{base}/assets/tree.glb"))
+            .header(reqwest::header::IF_NONE_MATCH, &glb_etag)
+            .send()
+            .await
+            .expect("304 check");
+        assert_eq!(not_modified_resp.status(), 304);
+        assert!(not_modified_resp.bytes().await.expect("bytes").is_empty());
+
+        let stale_etag_resp = client
+            .get(format!("{base}/assets/tree.glb"))
+            .header(reqwest::header::IF_NONE_MATCH, "\"stale-version-etag\"")
+            .send()
+            .await
+            .expect("stale etag");
+        assert_eq!(stale_etag_resp.status(), 200);
 
         let missing_resp = client
             .get(format!("{base}/assets/missing.glb"))

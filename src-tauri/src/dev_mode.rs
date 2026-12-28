@@ -32,14 +32,6 @@ pub struct DevRepoStatus {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BuildLogEvent {
-    pub stream: String, // "stdout" | "stderr" | "system"
-    pub line: String,
-    pub timestamp: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BuildStatusEvent {
     pub running: bool,
     pub success: Option<bool>,
@@ -156,7 +148,8 @@ fn read_package_metadata(pkg_path: &Path) -> (Option<String>, Option<String>) {
     let Ok(raw) = fs::read_to_string(pkg_path) else {
         return (None, None);
     };
-    let Ok(json) = serde_json::from_str::<Value>(&raw) else {
+    let clean_raw = raw.trim_start_matches('\u{FEFF}');
+    let Ok(json) = serde_json::from_str::<Value>(clean_raw) else {
         return (None, None);
     };
     let name = json
@@ -240,40 +233,22 @@ pub async fn start_dev_build(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    let app_out = app.clone();
     let sink_out = log_sink.clone();
     let stdout_task = tokio::spawn(async move {
         if let Some(out) = stdout {
             let mut lines = BufReader::new(out).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 sink_out("build", &line);
-                let _ = app_out.emit(
-                    "build-log",
-                    BuildLogEvent {
-                        stream: "stdout".to_string(),
-                        line,
-                        timestamp: Local::now().format("%H:%M:%S").to_string(),
-                    },
-                );
             }
         }
     });
 
-    let app_err = app.clone();
     let sink_err = log_sink.clone();
     let stderr_task = tokio::spawn(async move {
         if let Some(err) = stderr {
             let mut lines = BufReader::new(err).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 sink_err("warn", &line);
-                let _ = app_err.emit(
-                    "build-log",
-                    BuildLogEvent {
-                        stream: "stderr".to_string(),
-                        line,
-                        timestamp: Local::now().format("%H:%M:%S").to_string(),
-                    },
-                );
             }
         }
     });

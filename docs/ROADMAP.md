@@ -14,9 +14,10 @@ Tato dokumentace popisuje připravené kroky pro portaci **Tideland Launcheru** 
    - Google Chrome: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`
    - Microsoft Edge: `/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge`
    - Fallback poznámka pro Safari (Safari nepodporuje `--app` bez wrapperu; doporučený prohlížeč zůstane Chrome/Edge).
+   - Volba pro GPU benchmarky na macOS: vedle `--disable-frame-rate-limit` ověřit i chování přepínače `--disable-gpu-vsync` u macOS Chromia (DisplayLink / ProMotion limity).
 2. **Správce souborů a ukládání dat:**
    - `open_in_file_manager`: implementace přes `open <cesta>` (Finder).
-   - Datový adresář launcheru: `~/Library/Application Support/cz.tideland.launcher/` (nebo standardní `dirs::data_local_dir()`).
+   - Datový adresář launcheru: `~/Library/Application Support/cz.tideland.launcher/` (vhodné zvážit crate `dirs::data_local_dir()` místo ručního čtení proměnných prostředí napříč OS).
 3. **Dev build (`dev_mode.rs`):**
    - Spouštění `npm` místo `npm.cmd` (bez Windows `CREATE_NO_WINDOW`).
    - Správné ukončení stromu procesů při zrušení buildu (`killpg` / signál procesu na macOS).

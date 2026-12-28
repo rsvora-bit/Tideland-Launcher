@@ -49,6 +49,7 @@ export function SettingsView({
   }, [config.port]);
 
   const commitConfig = async (patch: Partial<LauncherConfig>) => {
+    setPortError(null);
     setSaving(true);
     try {
       await onSaveConfig({ ...config, ...patch });
@@ -186,6 +187,14 @@ export function SettingsView({
                 />
                 <button type="button" className="btn" onClick={onPickCustomBrowser}>
                   Vybrat…
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!config.customBrowserPath || saving}
+                  onClick={() => commitConfig({ customBrowserPath: null })}
+                >
+                  Vymazat cestu
                 </button>
               </div>
             </div>

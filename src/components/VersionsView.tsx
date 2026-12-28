@@ -1,5 +1,7 @@
-import { formatBytes } from '../api/launcher';
+import { useState } from 'react';
+import { formatBytes, launcherApi } from '../api/launcher';
 import type {
+  ChangelogPreview,
   DownloadProgressEvent,
   GithubReleaseInfo,
   InstalledVersion,
@@ -43,6 +45,25 @@ export function VersionsView({
   onOpenReleaseUrl,
   onOpenVersionsFolder,
 }: VersionsViewProps) {
+  const [openNotesTag, setOpenNotesTag] = useState<string | null>(null);
+  const [parsedNotes, setParsedNotes] = useState<Record<string, ChangelogPreview>>({});
+
+  const toggleNotes = async (rel: GithubReleaseInfo) => {
+    if (openNotesTag === rel.tagName) {
+      setOpenNotesTag(null);
+      return;
+    }
+    setOpenNotesTag(rel.tagName);
+    if (!parsedNotes[rel.tagName] && rel.body.trim().length > 0) {
+      try {
+        const preview = await launcherApi.parseReleaseNotes(rel.tagName, rel.body);
+        setParsedNotes((prev) => ({ ...prev, [rel.tagName]: preview }));
+      } catch {
+        // Keep drawer closed or fallback gracefully if notes parsing fails.
+      }
+    }
+  };
+
   return (
     <>
       <div className="view-header">
@@ -180,51 +201,124 @@ export function VersionsView({
                 downloadProgress !== null &&
                 downloadProgress.tagName === rel.tagName &&
                 downloadProgress.phase !== 'done';
+              const isInstalledActive =
+                rel.installedVersionId !== null &&
+                activeSource === `version:${rel.installedVersionId}`;
+              const notesOpen = openNotesTag === rel.tagName;
+              const notesPreview = parsedNotes[rel.tagName];
 
               return (
-                <div key={rel.tagName} className="list-row">
-                  <div className="list-row-main">
-                    <div className="list-row-title">
-                      <span>{rel.name}</span>
-                      <span className="badge badge-sea">{rel.tagName}</span>
-                      {rel.prerelease && <span className="badge badge-warn">Pre-release</span>}
+                <div
+                  key={rel.tagName}
+                  className="list-row"
+                  style={{ flexDirection: 'column', alignItems: 'stretch' }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '14px',
+                    }}
+                  >
+                    <div className="list-row-main">
+                      <div className="list-row-title">
+                        <span>{rel.name}</span>
+                        <span className="badge badge-sea">{rel.tagName}</span>
+                        {rel.prerelease && <span className="badge badge-warn">Pre-release</span>}
+                        {rel.installedVersionId && (
+                          <span className="badge badge-success">Nainstalováno</span>
+                        )}
+                      </div>
+                      <div className="list-row-sub">
+                        <span>{rel.statusNote}</span>
+                        {rel.publishedAt && (
+                          <span>Vydáno: {rel.publishedAt.slice(0, 10)}</span>
+                        )}
+                        {rel.zipAsset && (
+                          <span>Velikost: {formatBytes(rel.zipAsset.sizeBytes)}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="list-row-actions">
+                      {rel.body.trim().length > 0 && (
+                        <button
+                          type="button"
+                          className={`btn ${notesOpen ? 'btn-sea' : ''}`}
+                          onClick={() => void toggleNotes(rel)}
+                        >
+                          {notesOpen ? 'Skrýt poznámky' : 'Poznámky'}
+                        </button>
+                      )}
                       {rel.installedVersionId && (
-                        <span className="badge badge-success">Nainstalováno</span>
+                        <button
+                          type="button"
+                          className={`btn ${isInstalledActive ? '' : 'btn-sea'}`}
+                          disabled={isInstalledActive}
+                          onClick={() => onActivateVersion(rel.installedVersionId!)}
+                        >
+                          {isInstalledActive ? 'Aktivní' : 'Použít'}
+                        </button>
                       )}
-                    </div>
-                    <div className="list-row-sub">
-                      <span>{rel.statusNote}</span>
-                      {rel.publishedAt && (
-                        <span>Vydáno: {rel.publishedAt.slice(0, 10)}</span>
-                      )}
-                      {rel.zipAsset && (
-                        <span>Velikost: {formatBytes(rel.zipAsset.sizeBytes)}</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="list-row-actions">
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => onOpenReleaseUrl(rel.htmlUrl)}
-                    >
-                      Otevřít na GitHubu
-                    </button>
-                    {rel.zipAsset && (
                       <button
                         type="button"
-                        className="btn btn-sea"
-                        disabled={Boolean(downloadProgress && downloadProgress.phase !== 'done')}
-                        onClick={() => onDownloadRelease(rel)}
+                        className="btn"
+                        onClick={() => onOpenReleaseUrl(rel.htmlUrl)}
                       >
-                        {isDownloading
-                          ? downloadProgress.percent !== null
-                            ? `${downloadProgress.percent} %`
-                            : 'Stahuji…'
-                          : 'Stáhnout .zip'}
+                        Otevřít na GitHubu
                       </button>
-                    )}
+                      {rel.zipAsset && (
+                        <button
+                          type="button"
+                          className="btn btn-sea"
+                          disabled={Boolean(downloadProgress && downloadProgress.phase !== 'done')}
+                          onClick={() => onDownloadRelease(rel)}
+                        >
+                          {isDownloading
+                            ? downloadProgress.percent !== null
+                              ? `${downloadProgress.percent} %`
+                              : 'Stahuji…'
+                            : 'Stáhnout .zip'}
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {notesOpen && (
+                    <div
+                      style={{
+                        marginTop: '10px',
+                        paddingTop: '10px',
+                        borderTop: '1px solid var(--border-glass)',
+                      }}
+                    >
+                      {!notesPreview ? (
+                        <span className="field-hint">Načítám poznámky k vydání…</span>
+                      ) : notesPreview.entries.length === 0 ? (
+                        <span className="field-hint">
+                          Release neobsahuje žádné textové poznámky.
+                        </span>
+                      ) : (
+                        <div className="changelog-list">
+                          {notesPreview.entries.map((entry, idx) =>
+                            entry.kind === 'subheading' ? (
+                              <div key={idx} className="changelog-sub">
+                                {entry.text}
+                              </div>
+                            ) : entry.kind === 'bullet' ? (
+                              <div key={idx} className="changelog-bullet">
+                                {entry.text}
+                              </div>
+                            ) : (
+                              <div key={idx} className="changelog-text">
+                                {entry.text}
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}

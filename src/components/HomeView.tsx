@@ -136,6 +136,11 @@ export function HomeView({
               onChange={(e) => onSelectSource(e.target.value)}
             >
               <option value="dev">Dev build (lokální repozitář)</option>
+              {!isDev && !activeVersion && (
+                <option value={config.activeSource} disabled>
+                  Chybějící verze ({config.activeSource.replace(/^version:/, '')})
+                </option>
+              )}
               {versions.map((ver) => (
                 <option key={ver.id} value={`version:${ver.id}`}>
                   {ver.name} ({ver.version})

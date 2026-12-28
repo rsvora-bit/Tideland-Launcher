@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { launcherApi, normalizeAppError } from './api/launcher';
 import { ActionDock } from './components/ActionDock';
@@ -61,8 +61,11 @@ export function App() {
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const lastBackdropKeyRef = useRef<string | null>(null);
 
-  const refreshBackdrop = useCallback(async () => {
+  const refreshBackdrop = useCallback(async (key: string) => {
+    if (lastBackdropKeyRef.current === key) return;
+    lastBackdropKeyRef.current = key;
     try {
       const url = await launcherApi.getHeroBackdrop();
       setBackdropUrl(url);
@@ -71,28 +74,41 @@ export function App() {
     }
   }, []);
 
-  const loadSnapshot = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [snap, initialLogs] = await Promise.all([
-        launcherApi.getSnapshot(),
-        launcherApi.getLogs(),
-      ]);
-      setSnapshot(snap);
-      setBuildRunning(snap.buildRunning);
-      setLogs(initialLogs);
-      if (snap.configWarning) {
-        setBanner({ kind: 'warn', text: snap.configWarning });
+  const loadSnapshot = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const silent = opts?.silent ?? false;
+      if (!silent) {
+        setLoading(true);
+        setLoadError(null);
       }
-      await refreshBackdrop();
-    } catch (err) {
-      const parsed = normalizeAppError(err);
-      setLoadError(parsed.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [refreshBackdrop]);
+      try {
+        const [snap, initialLogs] = await Promise.all([
+          launcherApi.getSnapshot(),
+          launcherApi.getLogs(),
+        ]);
+        setSnapshot(snap);
+        setBuildRunning(snap.buildRunning);
+        setLogs(initialLogs);
+        if (snap.configWarning) {
+          setBanner({ kind: 'warn', text: snap.configWarning });
+        }
+        const backdropKey = `${snap.config.activeSource}::${snap.config.devRepoPath ?? ''}::${snap.devStatus.distModifiedAt ?? ''}`;
+        await refreshBackdrop(backdropKey);
+      } catch (err) {
+        const parsed = normalizeAppError(err);
+        if (silent) {
+          setBanner({ kind: 'error', text: parsed.message });
+        } else {
+          setLoadError(parsed.message);
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [refreshBackdrop]
+  );
 
   const refreshReleases = useCallback(async () => {
     setReleasesLoading(true);
@@ -110,7 +126,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void loadSnapshot();
+    void loadSnapshot({ silent: false });
   }, [loadSnapshot]);
 
   useEffect(() => {
@@ -140,14 +156,22 @@ export function App() {
             kind: ev.success ? 'success' : ev.cancelled ? 'warn' : 'error',
             text: ev.message,
           });
-          void loadSnapshot();
+          void loadSnapshot({ silent: true });
         }
       });
+      if (cancelled) {
+        uBuild();
+        return;
+      }
       unlisteners.push(uBuild);
 
       const uDl = await launcherApi.onDownloadProgress((ev) => {
         setDownloadProgress(ev.phase === 'done' ? null : ev);
       });
+      if (cancelled) {
+        uDl();
+        return;
+      }
       unlisteners.push(uDl);
     };
 
@@ -170,7 +194,7 @@ export function App() {
     try {
       const saved = await launcherApi.updateConfig(next);
       setSnapshot((prev) => (prev ? { ...prev, config: saved } : prev));
-      await loadSnapshot();
+      await loadSnapshot({ silent: true });
       setBanner({ kind: 'success', text: 'Nastavení bylo uloženo.' });
     } catch (err) {
       showError(err);
@@ -196,7 +220,7 @@ export function App() {
       });
       if (!selected || Array.isArray(selected)) return;
       await launcherApi.selectDevRepo(selected);
-      await loadSnapshot();
+      await loadSnapshot({ silent: true });
       setBanner({ kind: 'success', text: 'Dev repozitář Tideland byl připojen.' });
     } catch (err) {
       showError(err);
@@ -268,7 +292,7 @@ export function App() {
     setBanner(null);
     try {
       const launched = await launcherApi.launchGame();
-      await loadSnapshot();
+      await loadSnapshot({ silent: true });
       setBanner({
         kind: 'success',
         text: `Hra spuštěna v ${launched.browserName} (${launched.url}).`,
@@ -290,7 +314,7 @@ export function App() {
       if (!selected || Array.isArray(selected)) return;
       setImportingZip(true);
       const installed = await launcherApi.importZipVersion(selected, null);
-      await loadSnapshot();
+      await loadSnapshot({ silent: true });
       setBanner({
         kind: 'success',
         text: `Verze „${installed.name}“ byla bezpečně naimportována.`,
@@ -312,7 +336,7 @@ export function App() {
         assetName: rel.zipAsset.name,
         downloadUrl: rel.zipAsset.downloadUrl,
       });
-      await loadSnapshot();
+      await loadSnapshot({ silent: true });
       await refreshReleases();
       setBanner({
         kind: 'success',
@@ -333,7 +357,7 @@ export function App() {
       });
       if (!selected || Array.isArray(selected)) return;
       const entry = await launcherApi.importBackup(selected);
-      await loadSnapshot();
+      await loadSnapshot({ silent: true });
       setBanner({
         kind: 'success',
         text: `Záloha ${entry.fileName} byla uložena.`,
@@ -364,7 +388,7 @@ export function App() {
     try {
       if (pendingConfirm.kind === 'version') {
         await launcherApi.deleteVersion(pendingConfirm.item.id);
-        await loadSnapshot();
+        await loadSnapshot({ silent: true });
         if (releasesLoadedOnce) await refreshReleases();
         setBanner({
           kind: 'success',
@@ -372,7 +396,7 @@ export function App() {
         });
       } else {
         await launcherApi.deleteBackup(pendingConfirm.item.id);
-        await loadSnapshot();
+        await loadSnapshot({ silent: true });
         setBanner({
           kind: 'success',
           text: `Záloha ${pendingConfirm.item.fileName} byla smazána.`,
@@ -443,6 +467,13 @@ export function App() {
     () => logs.filter((entry) => entry.level === 'error').length,
     [logs]
   );
+
+  const activeVersionExists = useMemo(() => {
+    if (config.activeSource === 'dev') return false;
+    return (snapshot?.versions ?? []).some(
+      (ver) => `version:${ver.id}` === config.activeSource
+    );
+  }, [config.activeSource, snapshot?.versions]);
 
   return (
     <div className="launcher-shell">
@@ -546,13 +577,14 @@ export function App() {
               loading={loading}
               error={loadError}
               backups={snapshot?.backups ?? []}
+              dataDir={snapshot?.dataDir ?? ''}
               onImportBackup={handleImportBackup}
               onExportBackup={handleExportBackup}
               onRequestDeleteBackup={(entry) =>
                 setPendingConfirm({ kind: 'backup', item: entry })
               }
               onOpenBackupsFolder={() => handleOpenFolder('backups')}
-              onRetry={loadSnapshot}
+              onRetry={() => loadSnapshot()}
             />
           )}
 
@@ -574,7 +606,7 @@ export function App() {
               onSaveConfig={handleSaveConfig}
               onPickDevRepo={handlePickDevRepo}
               onPickCustomBrowser={handlePickCustomBrowser}
-              onRefreshDevStatus={loadSnapshot}
+              onRefreshDevStatus={() => void loadSnapshot({ silent: true })}
               onBuildDev={handleBuildDev}
               onCancelBuild={handleCancelBuild}
               onOpenFolder={handleOpenFolder}
@@ -593,6 +625,7 @@ export function App() {
           config={config}
           server={server}
           devStatus={devStatus}
+          activeVersionExists={activeVersionExists}
           buildRunning={buildRunning}
           downloadProgress={downloadProgress}
           launching={launching}
