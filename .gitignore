@@ -1,0 +1,26 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-ssr/
+
+# Rust / Tauri target & generated bundles
+src-tauri/target/
+src-tauri/gen/
+
+# Logs & local runtime artifacts
+*.log
+npm-debug.log*
+test-results/
+playwright-report/
+
+# Local launcher data, browser profiles & backups
+browser-profiles/
+save-backups/
+versions/
+config.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+*.local
