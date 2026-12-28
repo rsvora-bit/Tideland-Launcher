@@ -167,7 +167,14 @@ pub fn launch_browser_app(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("isolated");
-    let isolated_dir = app_data_dir.join("browser-profiles").join(folder);
+    if !crate::config::is_safe_identifier(folder) {
+        return Err(AppError::invalid_input(
+            "Neplatný identifikátor profilu prohlížeče.",
+            folder.to_string(),
+        ));
+    }
+    let profiles_root = app_data_dir.join("browser-profiles");
+    let isolated_dir = profiles_root.join(folder);
     if profile_mode == ProfileMode::Isolated {
         std::fs::create_dir_all(&isolated_dir).map_err(|err| {
             AppError::io(
@@ -175,6 +182,17 @@ pub fn launch_browser_app(
                 err,
             )
         })?;
+        if let (Ok(canon_root), Ok(canon_prof)) = (
+            std::fs::canonicalize(&profiles_root),
+            std::fs::canonicalize(&isolated_dir),
+        ) {
+            if !canon_prof.starts_with(&canon_root) {
+                return Err(AppError::invalid_input(
+                    "Cesta profilu míří mimo povolenou složku.",
+                    canon_prof.display().to_string(),
+                ));
+            }
+        }
     }
 
     let (url, args) = build_launch_args(

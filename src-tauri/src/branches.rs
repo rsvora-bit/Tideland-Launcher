@@ -137,6 +137,21 @@ struct ApiLatestRelease {
     html_url: String,
 }
 
+pub fn is_safe_tag_name(tag: &str) -> bool {
+    let t = tag.trim();
+    !t.is_empty()
+        && t.len() <= 128
+        && !t.starts_with('-')
+        && !t.starts_with('.')
+        && !t.ends_with('.')
+        && !t.contains("..")
+        && !t.contains('\\')
+        && !t.contains(':')
+        && !t.contains('\0')
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 pub fn validate_branch_name(branch: &str) -> Result<&str, AppError> {
     let trimmed = branch.trim();
     if !is_safe_branch_name(trimmed) {
@@ -1106,6 +1121,316 @@ pub async fn start_branch_snapshot_build(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub async fn start_tag_snapshot_build(
+    app: AppHandle,
+    ctx: BranchBuildContext,
+    tag: String,
+    release_name: String,
+    release_notes: Option<String>,
+    log_sink: Arc<dyn Fn(&str, &str) + Send + Sync>,
+) -> Result<(), AppError> {
+    let valid_tag = tag.trim().to_string();
+    if !is_safe_tag_name(&valid_tag) {
+        return Err(AppError::invalid_input(
+            format!("Neplatný název release tagu '{valid_tag}'."),
+            format!("Rejected tag name: {valid_tag}"),
+        ));
+    }
+    platform::npm_executable()?;
+    check_git_available()?;
+    crate::versions::check_free_disk_space_for_build(&ctx.app_data_dir)?;
+
+    let mut guard = ctx.active_build.lock().await;
+    if guard.is_some() {
+        return Err(AppError::conflict(
+            "Momentálně již probíhá jiný build.",
+            "active_build is occupied",
+        ));
+    }
+
+    let cancelled_flag = Arc::new(AtomicBool::new(false));
+    *guard = Some(ActiveBuildHandle {
+        pid: None,
+        cancelled: cancelled_flag.clone(),
+    });
+    drop(guard);
+
+    let started_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    let (est_ci, est_build, auto_activate) = ctx
+        .config_mutex
+        .lock()
+        .map(|c| {
+            (
+                c.last_npm_ci_sec.unwrap_or(20),
+                c.last_npm_build_sec.unwrap_or(12),
+                c.auto_activate_updated_build,
+            )
+        })
+        .unwrap_or((20, 12, true));
+    let estimated_total_sec = 4 + est_ci.min(180) + est_build.min(180);
+
+    emit_branch_step(
+        &app,
+        1,
+        "git",
+        started_at_ms,
+        estimated_total_sec,
+        format!("1/4 Git: stahuji a připravuji tag {valid_tag}…"),
+    );
+    log_sink(
+        "info",
+        &format!("Zahájen build release tagu {valid_tag} v interní složce git-cache."),
+    );
+
+    tokio::spawn(async move {
+        let result = async {
+            let app_dir_owned = ctx.app_data_dir.clone();
+            let tag_owned = valid_tag.clone();
+
+            let (worktree_dir, sha, commit_msg, commit_date, needs_npm_ci, lock_sha) =
+                tokio::task::spawn_blocking(move || {
+                    let repo_dir = ensure_internal_repo_fetched(&app_dir_owned)?;
+                    run_git_checked_with_timeout(
+                        Some(&repo_dir),
+                        &["fetch", "--tags", "origin"],
+                        "Nepodařilo se stáhnout release tagy z GitHubu.",
+                        GIT_FETCH_TIMEOUT,
+                    )?;
+                    let tag_ref = format!("refs/tags/{tag_owned}^{{commit}}");
+                    let sha = run_git_checked(
+                        Some(&repo_dir),
+                        &["rev-parse", "--verify", "--end-of-options", &tag_ref],
+                        "Nepodařilo se najít commit pro vybraný release tag.",
+                    )?;
+                    let commit_msg = run_git_checked(
+                        Some(&repo_dir),
+                        &["log", "-1", "--format=%s", &sha, "--"],
+                        "Nepodařilo se přečíst zprávu commitu.",
+                    )?;
+                    let commit_date = run_git_checked(
+                        Some(&repo_dir),
+                        &["log", "-1", "--format=%cd", "--date=format:%Y-%m-%d %H:%M", &sha, "--"],
+                        "Nepodařilo se přečíst datum commitu.",
+                    )
+                    .ok()
+                    .filter(|s| !s.is_empty());
+
+                    let worktree_dir = git_cache_worktree_dir(&app_dir_owned);
+                    let _ = run_git_checked(
+                        Some(&repo_dir),
+                        &["worktree", "prune"],
+                        "Čištění starých worktree záznamů",
+                    );
+
+                    if !worktree_dir.join(".git").exists() {
+                        if worktree_dir.exists() {
+                            let _ = fs::remove_dir_all(&worktree_dir);
+                        }
+                        let wt_str = worktree_dir.to_string_lossy().to_string();
+                        run_git_checked_with_timeout(
+                            Some(&repo_dir),
+                            &["worktree", "add", "--detach", "--", &wt_str, &sha],
+                            "Nepodařilo se připravit pracovní strom git-cache\\build-worktree.",
+                            GIT_CLONE_TIMEOUT,
+                        )?;
+                    } else {
+                        run_git_checked_with_timeout(
+                            Some(&worktree_dir),
+                            &["checkout", "--detach", "--force", &sha, "--"],
+                            "Nepodařilo se přepnout pracovní strom na tag.",
+                            GIT_FETCH_TIMEOUT,
+                        )?;
+                        run_git_checked_with_timeout(
+                            Some(&worktree_dir),
+                            &["clean", "-fdx", "-e", "node_modules", "-e", ".launcher-lock.sha256"],
+                            "Nepodařilo se vyčistit pracovní strom před buildem.",
+                            GIT_FETCH_TIMEOUT,
+                        )?;
+                    }
+
+                    let lock_path = worktree_dir.join("package-lock.json");
+                    let lock_sha = if lock_path.is_file() {
+                        Some(compute_sha256_file(&lock_path)?)
+                    } else {
+                        None
+                    };
+                    let marker_path = worktree_dir.join(".launcher-lock.sha256");
+                    let existing_marker = fs::read_to_string(&marker_path).ok();
+                    let needs_npm_ci = !worktree_dir.join("node_modules").is_dir()
+                        || match (&lock_sha, &existing_marker) {
+                            (Some(cur), Some(prev)) => cur.trim() != prev.trim(),
+                            _ => true,
+                        };
+
+                    Ok::<_, AppError>((worktree_dir, sha, commit_msg, commit_date, needs_npm_ci, lock_sha))
+                })
+                .await
+                .map_err(|err| AppError::io("Příprava pracovního stromu pro tag selhala.", err))??;
+
+            let npm_ci_sec = if needs_npm_ci {
+                emit_branch_step(
+                    &app,
+                    2,
+                    "deps",
+                    started_at_ms,
+                    estimated_total_sec,
+                    format!("2/4 Závislosti: instaluji balíčky (`npm ci`) pro {valid_tag}…"),
+                );
+                let ci_start = Instant::now();
+                run_cancellable_npm_step(
+                    &worktree_dir,
+                    &["ci"],
+                    &ctx.active_build,
+                    &cancelled_flag,
+                    &log_sink,
+                    "Spouštím `npm.cmd ci` v interní cache…",
+                )
+                .await?;
+                if let Some(hash) = &lock_sha {
+                    let _ = fs::write(worktree_dir.join(".launcher-lock.sha256"), hash.as_bytes());
+                }
+                Some(ci_start.elapsed().as_secs().max(1) as u32)
+            } else {
+                None
+            };
+
+            emit_branch_step(
+                &app,
+                3,
+                "build",
+                started_at_ms,
+                estimated_total_sec,
+                format!("3/4 Build: sestavuji {valid_tag} (`npm run build`)…"),
+            );
+            let build_start = Instant::now();
+            run_cancellable_npm_step(
+                &worktree_dir,
+                &["run", "build"],
+                &ctx.active_build,
+                &cancelled_flag,
+                &log_sink,
+                &format!("Spouštím `npm.cmd run build` pro tag {valid_tag}…"),
+            )
+            .await?;
+            let npm_build_sec = build_start.elapsed().as_secs().max(1) as u32;
+
+            emit_branch_step(
+                &app,
+                4,
+                "install",
+                started_at_ms,
+                estimated_total_sec,
+                format!("4/4 Ukládám release {valid_tag} do knihovny…"),
+            );
+
+            let versions_owned = ctx.versions_root.clone();
+            let tag_for_install = valid_tag.clone();
+            let rel_name = if release_name.trim().is_empty() {
+                valid_tag.clone()
+            } else {
+                release_name
+            };
+            let installed = tokio::task::spawn_blocking(move || {
+                let dist_dir = worktree_dir.join("dist");
+                let changelog_snapshot = read_bounded_changelog_snapshot(&worktree_dir);
+                install_dist_dir_as_version(
+                    &dist_dir,
+                    &versions_owned,
+                    &tag_for_install,
+                    VersionInstallOptions {
+                        display_name: Some(rel_name),
+                        version_label: Some(tag_for_install.clone()),
+                        source: VersionSource::Github,
+                        release_tag: Some(tag_for_install.clone()),
+                        asset_name: None,
+                        branch: None,
+                        commit_sha: Some(sha),
+                        commit_message: if commit_msg.is_empty() { None } else { Some(commit_msg) },
+                        commit_date,
+                        pinned: false,
+                        release_notes,
+                        changelog_snapshot,
+                    },
+                )
+            })
+            .await
+            .map_err(|err| AppError::io("Ukládání release buildu selhalo.", err))??;
+
+            Ok::<_, AppError>((installed, npm_ci_sec, npm_build_sec))
+        }
+        .await;
+
+        {
+            let mut guard = ctx.active_build.lock().await;
+            *guard = None;
+        }
+        let was_cancelled = cancelled_flag.load(Ordering::SeqCst);
+        if let Ok(mut cache_guard) = ctx.storage_cache.lock() {
+            *cache_guard = None;
+        }
+
+        match result {
+            Ok((installed, npm_ci_sec, npm_build_sec)) => {
+                let mut should_stop_server = false;
+                if let Ok(mut cfg_guard) = ctx.config_mutex.lock() {
+                    if let Some(ci_s) = npm_ci_sec {
+                        cfg_guard.last_npm_ci_sec = Some(ci_s);
+                    }
+                    cfg_guard.last_npm_build_sec = Some(npm_build_sec);
+                    if auto_activate {
+                        let next_source = format!("version:{}", installed.id);
+                        if cfg_guard.active_source != next_source {
+                            cfg_guard.active_source = next_source;
+                            should_stop_server = true;
+                        }
+                    }
+                    let _ = crate::config::save_config_atomic(&ctx.config_path, &cfg_guard);
+                }
+                if should_stop_server {
+                    let mut srv_guard = ctx.server_mutex.lock().await;
+                    if let Some(handle) = srv_guard.take() {
+                        handle.stop().await;
+                    }
+                }
+                let message = format!("Release {valid_tag} byl sestaven a uložen jako {}.", installed.id);
+                log_sink("info", &message);
+                let _ = app.emit(
+                    "build-status",
+                    BuildStatusEvent {
+                        running: false,
+                        success: Some(true),
+                        cancelled: false,
+                        exit_code: Some(0),
+                        message,
+                        step: Some(4),
+                        total_steps: Some(4),
+                        phase: Some("install".to_string()),
+                        started_at_ms: Some(started_at_ms),
+                        estimated_total_sec: Some(estimated_total_sec),
+                        installed_version_id: Some(installed.id),
+                        installed_version_name: Some(installed.name),
+                    },
+                );
+            }
+            Err(err) => {
+                let cancelled = was_cancelled || err.code == "BUILD_CANCELLED";
+                log_sink(if cancelled { "warn" } else { "error" }, &err.message);
+                let _ = app.emit(
+                    "build-status",
+                    BuildStatusEvent::simple(false, Some(false), cancelled, None, err.message),
+                );
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn execute_branch_build_pipeline(
     app: &AppHandle,
     app_data_dir: &Path,
@@ -1124,7 +1449,7 @@ async fn execute_branch_build_pipeline(
     let app_dir_owned = app_data_dir.to_path_buf();
     let branch_owned = branch.to_string();
 
-    let (worktree_dir, sha, commit_msg, pkg_version, needs_npm_ci, lock_sha) =
+    let (worktree_dir, sha, commit_msg, commit_date, pkg_version, needs_npm_ci, lock_sha) =
         tokio::task::spawn_blocking(move || {
             let repo_dir = ensure_internal_repo_fetched(&app_dir_owned)?;
             let remote_ref = format!("refs/remotes/origin/{branch_owned}");
@@ -1138,6 +1463,13 @@ async fn execute_branch_build_pipeline(
                 &["log", "-1", "--format=%s", &sha, "--"],
                 "Nepodařilo se přečíst zprávu commitu.",
             )?;
+            let commit_date = run_git_checked(
+                Some(&repo_dir),
+                &["log", "-1", "--format=%cd", "--date=format:%Y-%m-%d %H:%M", &sha, "--"],
+                "Nepodařilo se přečíst datum commitu.",
+            )
+            .ok()
+            .filter(|s| !s.is_empty());
 
             let worktree_dir = git_cache_worktree_dir(&app_dir_owned);
             let _ = run_git_checked(
@@ -1201,6 +1533,7 @@ async fn execute_branch_build_pipeline(
                 worktree_dir,
                 sha,
                 commit_msg,
+                commit_date,
                 pkg_version,
                 needs_npm_ci,
                 lock_sha,
@@ -1356,6 +1689,7 @@ async fn execute_branch_build_pipeline(
                 } else {
                     Some(commit_msg)
                 },
+                commit_date,
                 pinned: false,
                 release_notes: None,
                 changelog_snapshot,
@@ -1383,8 +1717,14 @@ mod tests {
         assert!(validate_branch_name("dev/../main").is_err());
         assert!(validate_branch_name("dev\\main").is_err());
         assert!(validate_branch_name("dev main").is_err());
-        assert!(validate_branch_name("dev;rm -rf").is_err());
+        assert!(!validate_branch_name("dev;rm -rf").is_err() == false);
         assert!(validate_branch_name("main@{1}").is_err());
+
+        assert!(is_safe_tag_name("v0.20.0"));
+        assert!(is_safe_tag_name("v0.21.0-rc.1"));
+        assert!(!is_safe_tag_name("-flag"));
+        assert!(!is_safe_tag_name("v1..2"));
+        assert!(!is_safe_tag_name("v1/2"));
     }
 
     #[test]

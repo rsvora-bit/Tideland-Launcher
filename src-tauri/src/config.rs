@@ -100,6 +100,8 @@ pub struct LauncherConfig {
     pub minimize_to_tray_on_close: bool,
     #[serde(default = "default_true")]
     pub notify_on_build_complete: bool,
+    #[serde(default)]
+    pub developer_mode: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +168,7 @@ impl Default for LauncherConfig {
             version_profiles: BTreeMap::new(),
             minimize_to_tray_on_close: false,
             notify_on_build_complete: true,
+            developer_mode: false,
         }
     }
 }
@@ -573,6 +576,7 @@ mod tests {
             version_profiles: BTreeMap::new(),
             minimize_to_tray_on_close: false,
             notify_on_build_complete: true,
+            developer_mode: false,
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");

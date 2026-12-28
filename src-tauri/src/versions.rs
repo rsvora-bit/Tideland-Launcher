@@ -60,6 +60,8 @@ pub struct InstalledVersion {
     #[serde(default)]
     pub commit_message: Option<String>,
     #[serde(default)]
+    pub commit_date: Option<String>,
+    #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
     pub release_notes: Option<String>,
@@ -102,6 +104,8 @@ struct VersionMetadataFile {
     pub commit_sha: Option<String>,
     #[serde(default)]
     pub commit_message: Option<String>,
+    #[serde(default)]
+    pub commit_date: Option<String>,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
@@ -303,6 +307,7 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
                     branch: meta.branch,
                     commit_sha: meta.commit_sha,
                     commit_message: meta.commit_message,
+                    commit_date: meta.commit_date,
                     pinned: meta.pinned,
                     release_notes: meta.release_notes,
                     changelog_snapshot: meta.changelog_snapshot,
@@ -332,6 +337,7 @@ pub struct VersionInstallOptions {
     pub branch: Option<String>,
     pub commit_sha: Option<String>,
     pub commit_message: Option<String>,
+    pub commit_date: Option<String>,
     pub pinned: bool,
     pub release_notes: Option<String>,
     pub changelog_snapshot: Option<String>,
@@ -362,6 +368,7 @@ pub fn import_zip_build(
             format!("zip_size={}", archive_meta.len()),
         ));
     }
+    check_free_disk_space_for_build(versions_root)?;
 
     fs::create_dir_all(versions_root)
         .map_err(|err| AppError::io("Nepodařilo se vytvořit složku verzí.", err))?;
@@ -404,6 +411,7 @@ pub fn import_zip_build(
                 branch: None,
                 commit_sha: None,
                 commit_message: None,
+                commit_date: None,
                 pinned: false,
                 release_notes,
                 changelog_snapshot: None,
@@ -498,6 +506,7 @@ fn finalize_version_from_dir(
         branch: opts.branch,
         commit_sha: opts.commit_sha,
         commit_message: opts.commit_message,
+        commit_date: opts.commit_date,
         pinned: opts.pinned,
         release_notes: opts.release_notes,
         changelog_snapshot: opts.changelog_snapshot,
@@ -529,6 +538,7 @@ fn finalize_version_from_dir(
         branch: meta.branch,
         commit_sha: meta.commit_sha,
         commit_message: meta.commit_message,
+        commit_date: meta.commit_date,
         pinned: meta.pinned,
         release_notes: meta.release_notes,
         changelog_snapshot: meta.changelog_snapshot,
@@ -675,30 +685,56 @@ pub fn verify_version_integrity(
     let mut missing_files = Vec::new();
     let mut corrupted_files = Vec::new();
     let mut checked_count = 0usize;
+    let mut has_index_html = false;
+    let canon_dist = fs::canonicalize(&dist_dir)
+        .map_err(|err| AppError::io("Nepodařilo se ověřit složku dist/.", err))?;
 
-    for entry in &manifest.files {
+    'entry: for entry in &manifest.files {
         checked_count += 1;
+        if entry.path == "index.html" {
+            has_index_html = true;
+        }
         let mut target = dist_dir.clone();
         for seg in entry.path.split('/') {
-            if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\\') {
+            if seg.is_empty()
+                || seg == "."
+                || seg == ".."
+                || seg.contains('\\')
+                || seg.contains(':')
+                || seg.contains('\0')
+            {
                 corrupted_files.push(entry.path.clone());
-                continue;
+                continue 'entry;
             }
             target.push(seg);
         }
-        if !target.is_file() {
-            missing_files.push(entry.path.clone());
-            continue;
+        if let Ok(meta) = fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                corrupted_files.push(entry.path.clone());
+                continue 'entry;
+            }
         }
-        let actual_size = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+        let Ok(canon_target) = fs::canonicalize(&target) else {
+            missing_files.push(entry.path.clone());
+            continue 'entry;
+        };
+        if !canon_target.starts_with(&canon_dist) || !canon_target.is_file() {
+            corrupted_files.push(entry.path.clone());
+            continue 'entry;
+        }
+        let actual_size = fs::metadata(&canon_target).map(|m| m.len()).unwrap_or(0);
         if actual_size != entry.size_bytes {
             corrupted_files.push(entry.path.clone());
-            continue;
+            continue 'entry;
         }
-        match sha256_file_hex(&target) {
+        match sha256_file_hex(&canon_target) {
             Ok(actual_sha) if actual_sha == entry.sha256 => {}
             _ => corrupted_files.push(entry.path.clone()),
         }
+    }
+
+    if !has_index_html {
+        missing_files.push("index.html".to_string());
     }
 
     let ok = missing_files.is_empty() && corrupted_files.is_empty();
@@ -757,7 +793,7 @@ pub fn find_replaceable_branch_slot(
             && v.branch.as_deref() == Some(branch)
             && v.commit_sha
                 .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case(commit_sha))
+                .is_some_and(|s| crate::branches::same_commit_sha(s, commit_sha))
             && match &canon_server {
                 Some(srv) => fs::canonicalize(&v.dist_path).ok().as_ref() != Some(srv),
                 None => true,
@@ -820,15 +856,22 @@ pub fn replace_version_dist_preserving_meta(
         let _ = fs::remove_dir_all(&tmp_dist);
         return Err(AppError::io("Nepodařilo se aktivovat nový dist/.", err));
     }
-    if old_dist.exists() {
-        let _ = fs::remove_dir_all(&old_dist);
-    }
 
-    let (file_count, _) = generate_and_write_manifest(&version_dir)?;
+    let (file_count, _) = match generate_and_write_manifest(&version_dir) {
+        Ok(res) => res,
+        Err(err) => {
+            if old_dist.exists() {
+                let _ = fs::remove_dir_all(&target_dist);
+                let _ = fs::rename(&old_dist, &target_dist);
+            }
+            return Err(err);
+        }
+    };
 
     meta.size_bytes = size_bytes;
     meta.installed_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     meta.file_count = Some(file_count);
+    meta.sha256 = None;
     if new_commit_sha.is_some() {
         meta.commit_sha = new_commit_sha;
     }
@@ -842,7 +885,17 @@ pub fn replace_version_dist_preserving_meta(
         meta.checksum_status = new_checksum_status;
     }
 
-    write_version_meta_atomic(&version_dir, &meta)?;
+    if let Err(err) = write_version_meta_atomic(&version_dir, &meta) {
+        if old_dist.exists() {
+            let _ = fs::remove_dir_all(&target_dist);
+            let _ = fs::rename(&old_dist, &target_dist);
+        }
+        return Err(err);
+    }
+
+    if old_dist.exists() {
+        let _ = fs::remove_dir_all(&old_dist);
+    }
 
     Ok(InstalledVersion {
         id: meta.id,
@@ -857,6 +910,7 @@ pub fn replace_version_dist_preserving_meta(
         branch: meta.branch,
         commit_sha: meta.commit_sha,
         commit_message: meta.commit_message,
+        commit_date: meta.commit_date,
         pinned: meta.pinned,
         release_notes: meta.release_notes,
         changelog_snapshot: meta.changelog_snapshot,
@@ -954,6 +1008,7 @@ pub fn update_version_meta(
         branch: meta.branch,
         commit_sha: meta.commit_sha,
         commit_message: meta.commit_message,
+        commit_date: meta.commit_date,
         pinned: meta.pinned,
         release_notes: meta.release_notes,
         changelog_snapshot: meta.changelog_snapshot,
@@ -1052,6 +1107,7 @@ pub fn set_version_pinned(
         branch: meta.branch,
         commit_sha: meta.commit_sha,
         commit_message: meta.commit_message,
+        commit_date: meta.commit_date,
         pinned: meta.pinned,
         release_notes: meta.release_notes,
         changelog_snapshot: meta.changelog_snapshot,
@@ -1125,10 +1181,10 @@ pub fn compute_detailed_storage_sizes(app_data_dir: &Path) -> DetailedStorageSiz
     };
 
     let versions_bytes = dir_size(&versions_root);
-    let git_cache_bytes = dir_size(&git_cache_dir);
     let git_cache_repo_bytes = dir_size(&repo_dir);
     let git_cache_worktree_bytes = dir_size(&worktree_dir);
     let git_cache_node_modules_bytes = dir_size(&node_modules_dir);
+    let git_cache_bytes = git_cache_repo_bytes.saturating_add(git_cache_worktree_bytes);
     let save_backups_bytes = dir_size(&backups_dir);
     let browser_profiles_bytes = dir_size(&profiles_dir);
     let (free_disk_bytes, total_disk_bytes) = crate::platform::disk_space_info(app_data_dir);
@@ -1565,8 +1621,10 @@ pub async fn download_github_release_asset(
     asset_name: &str,
     download_url: &str,
     release_notes: Option<String>,
+    expected_sha256: Option<&str>,
 ) -> Result<InstalledVersion, AppError> {
     let validated_url = validate_github_download_url(download_url)?;
+    check_free_disk_space_for_build(versions_root)?;
 
     fs::create_dir_all(versions_root)
         .map_err(|err| AppError::io("Nepodařilo se připravit složku pro stažení buildu.", err))?;
@@ -1673,13 +1731,24 @@ pub async fn download_github_release_asset(
     }
     .await;
 
-    let (downloaded_bytes, _actual_sha256) = match download_res {
+    let (downloaded_bytes, actual_sha256) = match download_res {
         Ok(pair) => pair,
         Err(err) => {
             let _ = tokio::fs::remove_file(&tmp_zip).await;
             return Err(err);
         }
     };
+
+    if let Some(expected) = expected_sha256.and_then(|s| parse_sha256_digest(Some(s))) {
+        if actual_sha256 != expected {
+            let _ = tokio::fs::remove_file(&tmp_zip).await;
+            return Err(AppError::new(
+                "CHECKSUM_MISMATCH",
+                "Stažený archiv neprošel kontrolou SHA-256 (soubor je poškozený nebo změněný).",
+                format!("expected={expected}, actual={actual_sha256}"),
+            ));
+        }
+    }
 
     let _ = app.emit(
         "download-progress",
@@ -2175,6 +2244,7 @@ mod tests {
                 branch: Some("main".to_string()),
                 commit_sha: Some("abc1234567".to_string()),
                 commit_message: None,
+                commit_date: None,
                 pinned: false,
                 release_notes: None,
                 changelog_snapshot: None,
@@ -2212,5 +2282,30 @@ mod tests {
 
         set_version_pinned(&versions_root, &installed.id, true).expect("pin");
         assert!(find_replaceable_branch_slot(&versions_root, "main", "abc1234567", None).is_none());
+    }
+
+    #[test]
+    fn verify_integrity_rejects_traversal_in_manifest_and_parses_sha256_digest() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let vdir = versions_root.join("slot-trav");
+        fs::create_dir_all(vdir.join("dist")).expect("mkdir");
+        fs::write(vdir.join("dist").join("index.html"), "<html>ok</html>").expect("html");
+        fs::write(
+            vdir.join("manifest.json"),
+            r#"{"files":[{"path":"../evil.js","sizeBytes":4,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"totalBytes":4,"fileCount":1,"createdAt":"2026-12-28 12:00:00"}"#,
+        )
+        .expect("manifest");
+
+        let rep = verify_version_integrity(&versions_root, "slot-trav").expect("verify");
+        assert!(!rep.ok);
+        assert!(rep.corrupted_files.contains(&"../evil.js".to_string()));
+        assert!(rep.missing_files.contains(&"index.html".to_string()));
+
+        assert_eq!(
+            parse_sha256_digest(Some("sha256:AABBCCDD00112233445566778899AABBCCDDEEFF00112233445566778899AABB")).as_deref(),
+            Some("aabbccdd00112233445566778899aabbccddeeff00112233445566778899aabb")
+        );
+        assert!(parse_sha256_digest(Some("sha256:short")).is_none());
     }
 }

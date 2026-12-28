@@ -73,6 +73,9 @@ pub fn list_saved_benchmarks(dir: &Path) -> Result<Vec<SavedBenchmarkRun>, AppEr
         if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("json")) != Some(true) {
             continue;
         }
+        if fs::metadata(&path).map(|m| m.len() > MAX_BENCHMARK_JSON_BYTES).unwrap_or(true) {
+            continue;
+        }
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(run) = serde_json::from_str::<SavedBenchmarkRun>(raw.trim_start_matches('\u{FEFF}')) {
                 out.push(run);
@@ -115,6 +118,12 @@ pub fn save_benchmark_run(
 
     let json = serde_json::to_string_pretty(&run)
         .map_err(|err| AppError::io("Nepodařilo se serializovat benchmark.", err))?;
+    if json.len() as u64 > MAX_BENCHMARK_JSON_BYTES {
+        return Err(AppError::invalid_input(
+            "Ukládaný benchmark překračuje limit 10 MB.",
+            format!("size={}", json.len()),
+        ));
+    }
     let tmp = dir.join(format!("{id}.json.tmp.{}.{seq}", std::process::id()));
     let final_path = dir.join(format!("{id}.json"));
     let write_res = (|| -> std::io::Result<()> {

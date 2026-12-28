@@ -13,8 +13,8 @@ mod versions;
 use backups::{delete_backup, export_backup, import_backup, list_backups, SaveBackupEntry};
 use base64::Engine;
 use branches::{
-    check_updates, list_remote_branches, start_branch_snapshot_build, BranchBuildContext,
-    RemoteBranchInfo, UpdateCaches, UpdateCheckResult,
+    check_updates, list_remote_branches, start_branch_snapshot_build, start_tag_snapshot_build,
+    BranchBuildContext, RemoteBranchInfo, UpdateCaches, UpdateCheckResult,
 };
 use browser::{launch_browser_app, BrowserLaunchResult};
 use changelog::{
@@ -36,6 +36,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
@@ -101,6 +102,7 @@ pub struct AppState {
     pub last_updates: Arc<AsyncMutex<Option<UpdateCheckResult>>>,
     pub cached_dir_sizes: Arc<Mutex<Option<DetailedStorageSizes>>>,
     pub active_play_session: Arc<Mutex<Option<(String, std::time::Instant)>>>,
+    pub quitting: Arc<AtomicBool>,
     logs: Arc<Mutex<LogStore>>,
 }
 
@@ -154,6 +156,7 @@ impl AppState {
             last_updates: Arc::new(AsyncMutex::new(None)),
             cached_dir_sizes: Arc::new(Mutex::new(None)),
             active_play_session: Arc::new(Mutex::new(None)),
+            quitting: Arc::new(AtomicBool::new(false)),
             logs: Arc::new(Mutex::new(LogStore {
                 next_id,
                 entries: initial_logs,
@@ -473,10 +476,18 @@ async fn update_config(
         *guard = config.clone();
     }
 
+    let active_port_changed = previous
+        .active_source
+        .strip_prefix("version:")
+        .map(|vid| previous.version_ports.get(vid) != config.version_ports.get(vid))
+        .unwrap_or(false);
+
     if previous.active_source != config.active_source
         || previous.port != config.port
         || previous.per_channel_port != config.per_channel_port
+        || active_port_changed
     {
+        flush_active_play_session(&state, Some(&app));
         let mut srv_guard = state.server.lock().await;
         if let Some(handle) = srv_guard.take() {
             let old_port = handle.port;
@@ -672,6 +683,29 @@ async fn build_branch_snapshot_cmd(
     start_branch_snapshot_build(app, build_ctx, branch, sink).await
 }
 
+#[tauri::command]
+async fn build_tag_snapshot_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tag: String,
+    release_name: String,
+    release_notes: Option<String>,
+) -> Result<(), AppError> {
+    let sink = state.build_log_sink(&app);
+    let build_ctx = BranchBuildContext {
+        app_data_dir: state.app_data_dir.clone(),
+        config_path: state.config_path.clone(),
+        config_mutex: state.config.clone(),
+        server_mutex: state.server.clone(),
+        versions_root: state.versions_dir(),
+        active_build: state.active_build.clone(),
+        storage_cache: state.cached_dir_sizes.clone(),
+        force_npm_ci: false,
+        replace_slot_id: None,
+    };
+    start_tag_snapshot_build(app, build_ctx, tag, release_name, release_notes, sink).await
+}
+
 async fn ensure_server_running_inner(
     app: &AppHandle,
     state: &AppState,
@@ -781,13 +815,12 @@ async fn stop_server(
     })
 }
 
-#[tauri::command]
-async fn launch_game(
-    app: AppHandle,
-    state: State<'_, AppState>,
+async fn launch_resolved_game(
+    app: &AppHandle,
+    state: &AppState,
+    cfg: &LauncherConfig,
 ) -> Result<BrowserLaunchResult, AppError> {
-    let cfg = read_config_clone(&state)?;
-    let (_server, port) = ensure_server_running_inner(&app, &state, &cfg).await?;
+    let (_server, port) = ensure_server_running_inner(app, state, cfg).await?;
 
     let active_profile_id = cfg
         .active_source
@@ -816,10 +849,10 @@ async fn launch_game(
     )?;
 
     if let Some(ver_id) = cfg.active_source.strip_prefix("version:") {
-        flush_active_play_session(&state, Some(&app));
+        flush_active_play_session(state, Some(app));
         if let Err(err) = record_version_play_start(&state.versions_dir(), ver_id) {
             state.append_log(
-                Some(&app),
+                Some(app),
                 "warn",
                 &format!("Nepodařilo se zapsat spuštění verze {ver_id}: {}", err.message),
             );
@@ -829,7 +862,7 @@ async fn launch_game(
     }
 
     state.append_log(
-        Some(&app),
+        Some(app),
         "info",
         &format!(
             "Spuštěn {} (PID {}) v režimu --app={} (profil: {:?}, FPS bez limitu: {}, bez VSync: {}, okno: {:?}).",
@@ -843,6 +876,34 @@ async fn launch_game(
         ),
     );
     Ok(result)
+}
+
+fn validate_launch_target(target: &str, friend_mode: bool) -> Option<String> {
+    let trimmed = target.trim();
+    if trimmed == "dev" {
+        if friend_mode {
+            None
+        } else {
+            Some("dev".to_string())
+        }
+    } else if let Some(vid) = trimmed.strip_prefix("version:") {
+        if config::is_safe_identifier(vid) {
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+async fn launch_game(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BrowserLaunchResult, AppError> {
+    let cfg = read_config_clone(&state)?;
+    launch_resolved_game(&app, &state, &cfg).await
 }
 
 #[tauri::command]
@@ -1010,6 +1071,7 @@ async fn download_github_release_cmd(
         &asset_name,
         &download_url,
         release_notes,
+        None,
     )
     .await?;
     state.invalidate_storage_cache();
@@ -1105,6 +1167,12 @@ async fn reinstall_version_cmd(
     id: String,
     zip_path: Option<String>,
 ) -> Result<(), AppError> {
+    if state.active_build.lock().await.is_some() {
+        return Err(AppError::conflict(
+            "Nelze reinstalovat verzi, dokud probíhá jiný build.",
+            "active_build is running",
+        ));
+    }
     check_free_disk_space_for_build(&state.app_data_dir)?;
     let versions_dir = state.versions_dir();
     let id_clone = id.clone();
@@ -1187,6 +1255,7 @@ async fn reinstall_version_cmd(
                 &asset.name,
                 &asset.download_url,
                 Some(rel.body),
+                asset.sha256.as_deref(),
             )
             .await?;
             let versions_dir2 = state.versions_dir();
@@ -1674,7 +1743,11 @@ async fn create_desktop_shortcut_cmd(
     .await
     .map_err(|err| AppError::io("Chyba při hledání verze pro zástupce.", err))??;
 
-    let path = platform::create_desktop_shortcut(&version_id, &display_name)?;
+    let path = tokio::task::spawn_blocking(move || {
+        platform::create_desktop_shortcut(&version_id, &display_name)
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při vytváření zástupce na ploše.", err))??;
     state.append_log(
         Some(&app),
         "info",
@@ -1718,23 +1791,36 @@ async fn import_config_cmd(
     source_path: String,
 ) -> Result<LauncherConfig, AppError> {
     let src = PathBuf::from(source_path.trim());
-    let loaded = tokio::task::spawn_blocking(move || load_config_from_path(&src))
-        .await
-        .map_err(|err| AppError::io("Chyba při čtení importované konfigurace.", err))?;
+    let mut next_cfg: LauncherConfig = tokio::task::spawn_blocking(move || -> Result<LauncherConfig, AppError> {
+        let raw = fs::read_to_string(&src)
+            .map_err(|err| AppError::io("Nepodařilo se přečíst soubor konfigurace.", err))?;
+        let parsed: LauncherConfig = serde_json::from_str(raw.trim_start_matches('\u{FEFF}'))
+            .map_err(|err| AppError::invalid_input("Soubor konfigurace není platný JSON.", err.to_string()))?;
+        config::validate_config(&parsed)?;
+        Ok(parsed)
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při čtení importované konfigurace.", err))??;
 
-    let mut next_cfg = loaded.config;
     let current = read_config_clone(&state)?;
     if next_cfg
         .dev_repo_path
         .as_deref()
         .is_some_and(|p| !Path::new(p).is_dir())
     {
-        next_cfg.dev_repo_path = current.dev_repo_path;
+        next_cfg.dev_repo_path = current.dev_repo_path.clone();
     }
 
     save_config_atomic(&state.config_path, &next_cfg)?;
     if let Ok(mut guard) = state.config.lock() {
         *guard = next_cfg.clone();
+    }
+    if current.active_source != next_cfg.active_source || current.port != next_cfg.port {
+        flush_active_play_session(&state, Some(&app));
+        let mut srv_guard = state.server.lock().await;
+        if let Some(handle) = srv_guard.take() {
+            handle.stop().await;
+        }
     }
     state.append_log(Some(&app), "info", "Importována konfigurace launcheru.");
     Ok(next_cfg)
@@ -1791,6 +1877,13 @@ async fn open_folder(state: State<'_, AppState>, target: String) -> Result<(), A
         "backups" => state.backups_dir(),
         "versions" => state.versions_dir(),
         "gitCache" => state.git_cache_dir(),
+        "browserProfiles" => {
+            let p = state.app_data_dir.join("browser-profiles");
+            fs::create_dir_all(&p).map_err(|err| {
+                AppError::io("Nepodařilo se připravit složku profilů prohlížeče.", err)
+            })?;
+            p
+        }
         "isolatedProfile" => {
             let p = state.isolated_profile_dir();
             fs::create_dir_all(&p).map_err(|err| {
@@ -1845,7 +1938,7 @@ async fn get_hero_backdrop(state: State<'_, AppState>) -> Result<Option<String>,
     let cfg = read_config_clone(&state)?;
     let mut candidates: Vec<PathBuf> = Vec::new();
 
-    if cfg.active_source == "dev" {
+    if cfg.active_source == "dev" && !cfg.friend_mode {
         if let Some(repo) = cfg
             .dev_repo_path
             .as_deref()
@@ -1951,30 +2044,18 @@ pub fn run() {
                 let _ = win.set_focus();
             }
             if let Some(launch_arg) = args.iter().find_map(|a| a.strip_prefix("--launch=")) {
-                let target = launch_arg.to_string();
+                let raw_target = launch_arg.to_string();
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let st = app_handle.state::<AppState>();
                     if let Ok(mut cfg) = read_config_clone(&st) {
-                        if !(cfg.friend_mode && target == "dev") {
-                            cfg.active_source = target;
+                        if let Some(valid) = validate_launch_target(&raw_target, cfg.friend_mode) {
+                            cfg.active_source = valid;
                             let _ = save_config_atomic(&st.config_path, &cfg);
                             if let Ok(mut g) = st.config.lock() {
                                 *g = cfg.clone();
                             }
-                            if let Ok((_, port)) = ensure_server_running_inner(&app_handle, &st, &cfg).await {
-                                let _ = launch_browser_app(
-                                    &st.app_data_dir,
-                                    port,
-                                    cfg.browser_choice,
-                                    cfg.custom_browser_path.as_deref(),
-                                    cfg.profile_mode,
-                                    None,
-                                    cfg.benchmark_unbounded_fps,
-                                    cfg.benchmark_disable_vsync,
-                                    cfg.benchmark_window_size,
-                                );
-                            }
+                            let _ = launch_resolved_game(&app_handle, &st, &cfg).await;
                         }
                     }
                 });
@@ -2008,19 +2089,7 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             let st = app_handle.state::<AppState>();
                             if let Ok(cfg) = read_config_clone(&st) {
-                                if let Ok((_, port)) = ensure_server_running_inner(&app_handle, &st, &cfg).await {
-                                    let _ = launch_browser_app(
-                                        &st.app_data_dir,
-                                        port,
-                                        cfg.browser_choice,
-                                        cfg.custom_browser_path.as_deref(),
-                                        cfg.profile_mode,
-                                        None,
-                                        cfg.benchmark_unbounded_fps,
-                                        cfg.benchmark_disable_vsync,
-                                        cfg.benchmark_window_size,
-                                    );
-                                }
+                                let _ = launch_resolved_game(&app_handle, &st, &cfg).await;
                             }
                         });
                     }
@@ -2028,6 +2097,7 @@ pub fn run() {
                         let app_handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let st = app_handle.state::<AppState>();
+                            flush_active_play_session(&st, Some(&app_handle));
                             let mut srv = st.server.lock().await;
                             if let Some(handle) = srv.take() {
                                 handle.stop().await;
@@ -2035,6 +2105,8 @@ pub fn run() {
                         });
                     }
                     "tray_quit" => {
+                        let st = app.state::<AppState>();
+                        st.quitting.store(true, Ordering::SeqCst);
                         app.exit(0);
                     }
                     _ => {}
@@ -2044,6 +2116,23 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon);
             }
             let _ = tray_builder.build(app);
+
+            if let Some(launch_arg) = std::env::args().find_map(|a| a.strip_prefix("--launch=").map(str::to_string)) {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = app_handle.state::<AppState>();
+                    if let Ok(mut cfg) = read_config_clone(&st) {
+                        if let Some(valid) = validate_launch_target(&launch_arg, cfg.friend_mode) {
+                            cfg.active_source = valid;
+                            let _ = save_config_atomic(&st.config_path, &cfg);
+                            if let Ok(mut g) = st.config.lock() {
+                                *g = cfg.clone();
+                            }
+                            let _ = launch_resolved_game(&app_handle, &st, &cfg).await;
+                        }
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2056,6 +2145,7 @@ pub fn run() {
             list_remote_branches_cmd,
             check_updates_cmd,
             build_branch_snapshot_cmd,
+            build_tag_snapshot_cmd,
             start_server_only,
             stop_server,
             launch_game,
@@ -2101,14 +2191,15 @@ pub fn run() {
     };
 
     app.run(|app_handle, event| match event {
-        RunEvent::ExitRequested { api, .. } => {
+        RunEvent::ExitRequested { api, code, .. } => {
             let state = app_handle.state::<AppState>();
+            let quitting = state.quitting.load(Ordering::SeqCst);
             let minimize_to_tray = state
                 .config
                 .lock()
                 .map(|c| c.minimize_to_tray_on_close)
                 .unwrap_or(false);
-            if minimize_to_tray {
+            if minimize_to_tray && !quitting && code.is_none() {
                 if let Some(win) = app_handle.get_webview_window("main") {
                     let _ = win.hide();
                     api.prevent_exit();

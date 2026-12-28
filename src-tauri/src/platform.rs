@@ -81,26 +81,27 @@ pub fn disk_space_info(path: &Path) -> (Option<u64>, Option<u64>) {
 }
 
 pub fn create_desktop_shortcut(version_id: &str, display_name: &str) -> Result<String, AppError> {
+    if !crate::config::is_safe_identifier(version_id) {
+        return Err(AppError::invalid_input(
+            "Neplatný identifikátor verze pro zástupce.",
+            version_id.to_string(),
+        ));
+    }
     #[cfg(target_os = "windows")]
     {
         let exe = std::env::current_exe().map_err(|err| {
             AppError::io("Nepodařilo se zjistit cestu ke spustitelnému souboru launcheru.", err)
         })?;
-        let user_profile = std::env::var_os("USERPROFILE").ok_or_else(|| {
-            AppError::not_found("Proměnná USERPROFILE není nastavena.", "USERPROFILE missing")
-        })?;
-        let desktop = PathBuf::from(user_profile).join("Desktop");
         let safe_file: String = display_name
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
             .collect();
         let lnk_name = format!("Tideland - {}.lnk", safe_file.trim());
-        let lnk_path = desktop.join(&lnk_name);
 
-        let ps_script = "$w = New-Object -ComObject WScript.Shell; $s = $w.CreateShortcut($env:TL_SHORTCUT_PATH); $s.TargetPath = $env:TL_SHORTCUT_EXE; $s.Arguments = $env:TL_SHORTCUT_ARGS; $s.Description = $env:TL_SHORTCUT_DESC; $s.Save()";
+        let ps_script = "$desktop = [Environment]::GetFolderPath('Desktop'); if (-not $desktop) { throw 'Desktop path unavailable' }; $lnk = Join-Path $desktop $env:TL_SHORTCUT_NAME; $w = New-Object -ComObject WScript.Shell; $s = $w.CreateShortcut($lnk); $s.TargetPath = $env:TL_SHORTCUT_EXE; $s.Arguments = $env:TL_SHORTCUT_ARGS; $s.Description = $env:TL_SHORTCUT_DESC; $s.Save(); Write-Output $lnk";
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
-            .env("TL_SHORTCUT_PATH", &lnk_path)
+            .env("TL_SHORTCUT_NAME", &lnk_name)
             .env("TL_SHORTCUT_EXE", &exe)
             .env("TL_SHORTCUT_ARGS", format!("--launch=version:{version_id}"))
             .env("TL_SHORTCUT_DESC", format!("Spustit Tideland ({display_name})"));
@@ -116,7 +117,8 @@ pub fn create_desktop_shortcut(version_id: &str, display_name: &str) -> Result<S
                 std::io::Error::other(stderr),
             ));
         }
-        Ok(lnk_path.to_string_lossy().to_string())
+        let created = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(created)
     }
 
     #[cfg(target_os = "macos")]
