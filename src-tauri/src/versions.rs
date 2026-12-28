@@ -2113,4 +2113,104 @@ mod tests {
         assert_eq!(list[0].branch, None);
         assert_eq!(list[0].commit_sha, None);
     }
+
+    #[test]
+    fn manifest_integrity_detects_ok_missing_and_corrupted_files() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let zip_path = dir.path().join("v.zip");
+        write_test_zip(
+            &zip_path,
+            &[
+                ("index.html", b"<html>ok</html>"),
+                ("assets/app.js", b"console.log(1);"),
+            ],
+        );
+        let installed = import_zip_build(
+            &zip_path,
+            &versions_root,
+            Some("integrity-test".to_string()),
+            Some("0.3.0".to_string()),
+            VersionSource::Zip,
+            None,
+            None,
+            None,
+        )
+        .expect("import");
+
+        let ok_rep = verify_version_integrity(&versions_root, &installed.id).expect("verify ok");
+        assert!(ok_rep.ok);
+        assert!(ok_rep.has_manifest);
+        assert_eq!(ok_rep.checked_count, 2);
+
+        fs::write(Path::new(&installed.dist_path).join("assets").join("app.js"), b"tampered").expect("tamper");
+        let bad_rep = verify_version_integrity(&versions_root, &installed.id).expect("verify bad");
+        assert!(!bad_rep.ok);
+        assert_eq!(bad_rep.corrupted_files, vec!["assets/app.js"]);
+
+        fs::remove_file(Path::new(&installed.dist_path).join("assets").join("app.js")).expect("rm");
+        let miss_rep = verify_version_integrity(&versions_root, &installed.id).expect("verify missing");
+        assert!(!miss_rep.ok);
+        assert_eq!(miss_rep.missing_files, vec!["assets/app.js"]);
+    }
+
+    #[test]
+    fn smart_replace_preserves_meta_and_respects_pinned() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let src_dist = dir.path().join("src_dist");
+        fs::create_dir_all(&src_dist).expect("mkdir");
+        fs::write(src_dist.join("index.html"), "<html>v1</html>").expect("write");
+
+        let installed = install_dist_dir_as_version(
+            &src_dist,
+            &versions_root,
+            "main-abc1234",
+            VersionInstallOptions {
+                display_name: Some("Main".to_string()),
+                version_label: Some("0.3.0".to_string()),
+                source: VersionSource::Branch,
+                release_tag: None,
+                asset_name: None,
+                branch: Some("main".to_string()),
+                commit_sha: Some("abc1234567".to_string()),
+                commit_message: None,
+                pinned: false,
+                release_notes: None,
+                changelog_snapshot: None,
+            },
+        )
+        .expect("install");
+
+        update_version_meta(
+            &versions_root,
+            &installed.id,
+            Some("Moje poznamka".to_string()),
+            Some("Test".to_string()),
+        )
+        .expect("update meta");
+        record_version_play_start(&versions_root, &installed.id).expect("play");
+
+        let found = find_replaceable_branch_slot(&versions_root, "main", "abc1234567", None);
+        assert!(found.is_some());
+
+        fs::write(src_dist.join("index.html"), "<html>v2</html>").expect("write v2");
+        let replaced = replace_version_dist_preserving_meta(
+            &versions_root,
+            &installed.id,
+            &src_dist,
+            false,
+            Some("abc1234567".to_string()),
+            None,
+            None,
+            Some("manifest".to_string()),
+        )
+        .expect("replace");
+        assert_eq!(replaced.id, installed.id);
+        assert_eq!(replaced.custom_label.as_deref(), Some("Moje poznamka"));
+        assert_eq!(replaced.play_count, 1);
+
+        set_version_pinned(&versions_root, &installed.id, true).expect("pin");
+        assert!(find_replaceable_branch_slot(&versions_root, "main", "abc1234567", None).is_none());
+    }
 }

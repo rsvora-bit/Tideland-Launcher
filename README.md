@@ -1,4 +1,4 @@
-# Tideland Launcher v0.2.1
+# Tideland Launcher v0.3.0
 
 Desktopový launcher a testovací nástroj pro hru **Tideland** (`rsvora-bit/Tideland`) postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
 
@@ -12,7 +12,13 @@ WebGL2 hry náročné na GPU (kompilace shaderů, Pointer Lock, vysoké FPS pro 
 2. Spouští rychlý paralelní HTTP server (`axum` + `tokio`) výhradně na `127.0.0.1:<port>` s `ETag` / `If-None-Match` (`304`) revalidací assetů, aby při přepínání verzí nikdy nezůstávaly staré `.glb` / `.webp` modely v cache prohlížeče.
 3. Otevírá hru v systémovém **Google Chrome** (nebo **Microsoft Edge**) v bezrámečkovém režimu `--app=http://127.0.0.1:<port>/`.
 
-## Funkce v0.2.1
+## Funkce v0.3.0
+
+- **Jasný Update Flow & 4fázový progress s ETA:** krok `1/4 → 4/4`, odhad zbývajícího času, automatická aktivace nově sestaveného slotu.
+- **Záložka Úložiště & Integrita:** rozpis místa v MB/GB, volné místo na disku, `manifest.json` (SHA-256), ověření souborů, reinstalace, odinstalace a čištění `git-cache`.
+- **Knihovna verzí & Profily:** pojmenované izolované profily prohlížeče, vlastní port a profil na slot, vlastní názvy, poznámky, vyhledávání, filtry a sledování herního času.
+- **Benchmarky (A/B + historie):** porovnání dvou JSON exportů výkonu, ukládání běhů a SVG trendový graf FPS.
+- **Desktop Polish:** Single Instance (`--launch=...`), System Tray, systémové notifikace, zástupce na plochu, export/import konfigurace a klávesové zkratky (`Ctrl+L`, `F5`, `Ctrl+Enter`).
 
 - **Automatická ochrana portu & `Host` validace:** lokální server běží uvnitř procesu launcheru, při zavření vždy okamžitě uvolní port, přijímá pouze lokální `Host` hlavičku (`127.0.0.1:<port>` / `localhost:<port>`) a míchá ID aktivní verze do `ETag`.
 - **Odolné git a síťové operace:** skryté spouštění příkazů bez interaktivní výzvy (`GIT_TERMINAL_PROMPT=0`), pevné timeouty i lossy UTF-8 čtení logů buildu.
