@@ -24,7 +24,7 @@ export interface LauncherConfig {
   benchmarkUnboundedFps: boolean;
   benchmarkDisableVsync: boolean;
   benchmarkWindowSize: BenchmarkWindowSize;
-  autoStopServerOnExit: boolean;
+  autoStopServerOnExit?: boolean;
   trackedBranches: string[];
   autoTrackLatestDev: boolean;
   perChannelPort: boolean;

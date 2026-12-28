@@ -81,6 +81,8 @@ export function ChangelogPanel({
   useEffect(() => {
     if (tab === 'changelog' && !changelog && releaseNotes) {
       setTab('releaseNotes');
+    } else if (tab === 'releaseNotes' && !releaseNotes && changelog) {
+      setTab('changelog');
     }
   }, [tab, changelog, releaseNotes]);
 
@@ -194,7 +196,7 @@ export function ChangelogPanel({
         </div>
 
         <div className="inline-group">
-          {visibleSections.length > 0 && activeDoc && (
+          {tab !== 'commits' && visibleSections.length > 0 && activeDoc && (
             <span className="field-hint">{activeDoc.sourceLabel}</span>
           )}
           {onOpenExpanded && (

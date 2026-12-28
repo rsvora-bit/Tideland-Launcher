@@ -147,7 +147,7 @@ export function VersionsView({
                 'Git není v systému nainstalován. Použij import .zip nebo GitHub Releases.'}
             </span>
           </div>
-        ) : updates?.gitError ? (
+        ) : updates?.gitError && visibleBranches.length === 0 ? (
           <div className="banner banner-error">
             <span>{updates.gitError}</span>
             <button type="button" className="btn" onClick={() => onCheckUpdates(true)}>
@@ -161,6 +161,11 @@ export function VersionsView({
           </div>
         ) : (
           <div className="item-list">
+            {updates?.gitError && (
+              <div className="banner banner-warn">
+                <span>{updates.gitError}</span>
+              </div>
+            )}
             {visibleBranches.map((branch) => {
               const info = branchUpdates.find((b) => b.branch === branch.name);
               const isTracked = config.trackedBranches.includes(branch.name);
@@ -229,7 +234,9 @@ export function VersionsView({
                       {buildRunning
                         ? 'Probíhá build…'
                         : info?.installedVersionId
-                          ? 'Sestavit aktualizaci'
+                          ? info.updateAvailable
+                            ? 'Sestavit aktualizaci'
+                            : 'Přestavit'
                           : 'Sestavit větev'}
                     </button>
                   </div>

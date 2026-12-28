@@ -171,6 +171,9 @@ export function App() {
             text: ev.message,
           });
           void loadSnapshot({ silent: true });
+          if (ev.success) {
+            void handleCheckUpdates(false);
+          }
         }
       });
       if (cancelled) {
@@ -194,7 +197,7 @@ export function App() {
       cancelled = true;
       for (const u of unlisteners) u();
     };
-  }, [loadSnapshot]);
+  }, [loadSnapshot, handleCheckUpdates]);
 
   const showError = (err: unknown) => {
     const parsed = normalizeAppError(err);
@@ -702,6 +705,7 @@ export function App() {
                 }
               }
               devStatus={devStatus}
+              firstInstalledVersionId={snapshot?.versions[0]?.id ?? null}
               buildRunning={buildRunning}
               dataDir={snapshot?.dataDir ?? ''}
               isolatedProfileDir={snapshot?.isolatedProfileDir ?? ''}
@@ -726,6 +730,14 @@ export function App() {
 
         <ActionDock
           config={config}
+          browsers={
+            snapshot?.browsers ?? {
+              chromePath: null,
+              edgePath: null,
+              platform: 'windows',
+              stageNote: null,
+            }
+          }
           effectivePort={effectivePort}
           server={server}
           devStatus={devStatus}

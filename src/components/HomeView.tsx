@@ -37,6 +37,12 @@ interface HomeViewProps {
   onRetry: () => void;
 }
 
+function parseMajorMinor(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const match = raw.trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)/);
+  return match ? `${match[1]}.${match[2]}` : null;
+}
+
 export function HomeView({
   loading,
   error,
@@ -180,17 +186,36 @@ export function HomeView({
     [lastUpdates]
   );
 
-  // Detect mixed main (v0.20) + dev (v0.21+) on shared port & system profile
+  // Detect mixed main/release + dev channel or multiple major.minor versions sharing one port & system profile
   const hasMixedSaveRisk = useMemo(() => {
     if (config.perChannelPort || config.profileMode === 'isolated') return false;
-    const hasMain = versions.some(
-      (v) => v.branch === 'main' || v.version.startsWith('0.20') || v.releaseTag?.startsWith('v0.20')
+    const hasMainOrRelease = versions.some(
+      (v) => v.branch === 'main' || v.source === 'github'
     );
-    const hasDev =
+    const hasDevChannel =
       (config.activeSource === 'dev' && devStatus.valid) ||
-      versions.some((v) => v.branch?.startsWith('dev/') || v.version.startsWith('0.21'));
-    return hasMain && hasDev;
-  }, [config.perChannelPort, config.profileMode, config.activeSource, devStatus.valid, versions]);
+      versions.some((v) => v.branch?.startsWith('dev/'));
+
+    const distinctMinorVersions = new Set<string>();
+    for (const ver of versions) {
+      const mm = parseMajorMinor(ver.version) ?? parseMajorMinor(ver.releaseTag);
+      if (mm) distinctMinorVersions.add(mm);
+    }
+    if (!config.friendMode && devStatus.valid) {
+      const devMm = parseMajorMinor(devStatus.packageVersion);
+      if (devMm) distinctMinorVersions.add(devMm);
+    }
+
+    return (hasMainOrRelease && hasDevChannel) || distinctMinorVersions.size > 1;
+  }, [
+    config.perChannelPort,
+    config.profileMode,
+    config.activeSource,
+    config.friendMode,
+    devStatus.valid,
+    devStatus.packageVersion,
+    versions,
+  ]);
 
   if (loading) {
     return (
@@ -416,8 +441,8 @@ export function HomeView({
         {hasMixedSaveRisk && (
           <div className="banner banner-warn">
             <span>
-              Máte nainstalovanou větev <strong>main (v0.20)</strong> i <strong>dev (v0.21+)</strong>{' '}
-              na stejném portu <code>:{effectivePort}</code> se systémovým profilem — savy si mohou
+              Máte kombinaci stabilního a vývojového kanálu (nebo více různých verzí hry) na
+              stejném portu <code>:{effectivePort}</code> se systémovým profilem — savy si mohou
               vzájemně kolidovat. Doporučujeme zapnout oddělený port kanálů nebo oddělený profil.
             </span>
             <button type="button" className="btn" onClick={onGoToSettings}>

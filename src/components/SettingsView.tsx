@@ -13,6 +13,7 @@ interface SettingsViewProps {
   effectivePort: number;
   browsers: BrowserDetection;
   devStatus: DevRepoStatus;
+  firstInstalledVersionId: string | null;
   buildRunning: boolean;
   dataDir: string;
   isolatedProfileDir: string;
@@ -41,6 +42,7 @@ export function SettingsView({
   effectivePort,
   browsers,
   devStatus,
+  firstInstalledVersionId,
   buildRunning,
   dataDir,
   isolatedProfileDir,
@@ -119,7 +121,14 @@ export function SettingsView({
             aria-label="Režim pro kamaráda"
             className="toggle-checkbox"
             checked={config.friendMode}
-            onChange={(e) => commitConfig({ friendMode: e.target.checked })}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              const patch: Partial<LauncherConfig> = { friendMode: checked };
+              if (checked && config.activeSource === 'dev' && firstInstalledVersionId) {
+                patch.activeSource = `version:${firstInstalledVersionId}`;
+              }
+              void commitConfig(patch);
+            }}
           />
         </div>
       </section>
@@ -170,8 +179,8 @@ export function SettingsView({
                   {Math.min(65535, config.port + 1)})
                 </div>
                 <div className="field-hint">
-                  Zabraňuje nechtěnému sdílení nekompatibilních savů mezi stabilní verzí (v0.20) a
-                  vývojovými větvemi (v0.21+).
+                  Zabraňuje nechtěnému sdílení nekompatibilních savů mezi stabilním a vývojovým
+                  kanálem.
                 </div>
               </div>
               <input
@@ -184,21 +193,10 @@ export function SettingsView({
             </div>
           )}
 
-          <div className="toggle-row" style={{ marginTop: '12px' }}>
-            <div>
-              <div className="field-label">Ukončit server při zavření launcheru</div>
-              <div className="field-hint">
-                Po zavření okna korektně uvolní port na 127.0.0.1, aby nezůstával viset proces.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              aria-label="Ukončit server při zavření launcheru"
-              className="toggle-checkbox"
-              checked={config.autoStopServerOnExit}
-              onChange={(e) => commitConfig({ autoStopServerOnExit: e.target.checked })}
-            />
-          </div>
+          <p className="field-hint" style={{ marginTop: '12px', marginBottom: 0 }}>
+            Lokální HTTP server běží přímo uvnitř procesu launcheru — po zavření okna se port na{' '}
+            <code>127.0.0.1</code> vždy automaticky uvolní.
+          </p>
         </section>
 
         <section className="glass-card">

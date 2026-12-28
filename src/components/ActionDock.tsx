@@ -1,4 +1,5 @@
 import type {
+  BrowserDetection,
   DevRepoStatus,
   DownloadProgressEvent,
   LauncherConfig,
@@ -8,6 +9,7 @@ import type {
 
 interface ActionDockProps {
   config: LauncherConfig;
+  browsers: BrowserDetection;
   effectivePort: number;
   server: ServerStatus;
   devStatus: DevRepoStatus;
@@ -28,6 +30,7 @@ interface ActionDockProps {
 
 export function ActionDock({
   config,
+  browsers,
   effectivePort,
   server,
   devStatus,
@@ -45,11 +48,16 @@ export function ActionDock({
   onCancelBuild,
   onStopServer,
 }: ActionDockProps) {
+  const devBlockedByFriendMode = config.activeSource === 'dev' && config.friendMode;
   const needsDevBuild =
-    config.activeSource === 'dev' && devStatus.valid && !devStatus.distReady;
+    !config.friendMode &&
+    config.activeSource === 'dev' &&
+    devStatus.valid &&
+    !devStatus.distReady;
 
-  const playDisabledReason =
-    config.activeSource === 'dev'
+  const playDisabledReason = devBlockedByFriendMode
+    ? 'V režimu pro kamaráda nelze spouštět lokální dev repozitář. Vyberte nainstalovanou verzi.'
+    : config.activeSource === 'dev'
       ? !devStatus.configured
         ? 'Nejprve vyberte složku dev repozitáře Tideland v Nastavení nebo na Hlavní obrazovce.'
         : !devStatus.valid
@@ -58,6 +66,19 @@ export function ActionDock({
       : !activeVersionExists
         ? 'Vybraná verze hry v knihovně chybí. Vyberte jiný kanál.'
         : null;
+
+  const systemProfileLabel =
+    config.browserChoice === 'chrome'
+      ? 'Systémový Chrome'
+      : config.browserChoice === 'edge'
+        ? 'Systémový Edge'
+        : config.browserChoice === 'custom'
+          ? 'Vlastní prohlížeč'
+          : browsers.chromePath
+            ? 'Systémový Chrome'
+            : browsers.edgePath
+              ? 'Systémový Edge'
+              : 'Výchozí prohlížeč';
 
   const nextProfile: ProfileMode =
     config.profileMode === 'system' ? 'isolated' : 'system';
@@ -73,7 +94,7 @@ export function ActionDock({
         >
           <span>Profil:</span>
           <strong style={{ color: 'var(--sea)' }}>
-            {config.profileMode === 'system' ? 'Systémový Chrome' : 'Oddělený profil'}
+            {config.profileMode === 'system' ? systemProfileLabel : 'Oddělený profil'}
           </strong>
         </button>
 
