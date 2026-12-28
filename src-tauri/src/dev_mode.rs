@@ -38,6 +38,45 @@ pub struct BuildStatusEvent {
     pub cancelled: bool,
     pub exit_code: Option<i32>,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_steps: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_total_sec: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_version_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_version_name: Option<String>,
+}
+
+impl BuildStatusEvent {
+    pub fn simple(
+        running: bool,
+        success: Option<bool>,
+        cancelled: bool,
+        exit_code: Option<i32>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            running,
+            success,
+            cancelled,
+            exit_code,
+            message: message.into(),
+            step: None,
+            total_steps: None,
+            phase: None,
+            started_at_ms: None,
+            estimated_total_sec: None,
+            installed_version_id: None,
+            installed_version_name: None,
+        }
+    }
 }
 
 pub struct ActiveBuildHandle {
@@ -238,6 +277,11 @@ pub async fn start_dev_build(
     });
     drop(guard);
 
+    let started_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
     let _ = app.emit(
         "build-status",
         BuildStatusEvent {
@@ -245,7 +289,14 @@ pub async fn start_dev_build(
             success: None,
             cancelled: false,
             exit_code: None,
-            message: "Probíhá sestavení dev buildu (`npm run build`)…".to_string(),
+            message: "1/1 Sestavuji lokální dev build (`npm run build`)…".to_string(),
+            step: Some(1),
+            total_steps: Some(1),
+            phase: Some("build".to_string()),
+            started_at_ms: Some(started_ms),
+            estimated_total_sec: None,
+            installed_version_id: None,
+            installed_version_name: None,
         },
     );
     log_sink("info", &format!("Spuštěn dev build v {}", repo_path.display()));
@@ -296,13 +347,7 @@ pub async fn start_dev_build(
                 log_sink(if success { "info" } else { "error" }, &message);
                 let _ = app.emit(
                     "build-status",
-                    BuildStatusEvent {
-                        running: false,
-                        success: Some(success),
-                        cancelled: was_cancelled,
-                        exit_code: code,
-                        message,
-                    },
+                    BuildStatusEvent::simple(false, Some(success), was_cancelled, code, message),
                 );
             }
             Err(err) => {
@@ -310,13 +355,7 @@ pub async fn start_dev_build(
                 log_sink("error", &message);
                 let _ = app.emit(
                     "build-status",
-                    BuildStatusEvent {
-                        running: false,
-                        success: Some(false),
-                        cancelled: was_cancelled,
-                        exit_code: None,
-                        message,
-                    },
+                    BuildStatusEvent::simple(false, Some(false), was_cancelled, None, message),
                 );
             }
         }

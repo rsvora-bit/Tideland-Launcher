@@ -12,8 +12,8 @@ mod versions;
 use backups::{delete_backup, export_backup, import_backup, list_backups, SaveBackupEntry};
 use base64::Engine;
 use branches::{
-    check_updates, list_remote_branches, start_branch_snapshot_build, RemoteBranchInfo,
-    UpdateCaches, UpdateCheckResult,
+    check_updates, list_remote_branches, start_branch_snapshot_build, BranchBuildContext,
+    RemoteBranchInfo, UpdateCaches, UpdateCheckResult,
 };
 use browser::{launch_browser_app, BrowserLaunchResult};
 use changelog::{
@@ -85,7 +85,7 @@ struct LogStore {
 pub struct AppState {
     pub app_data_dir: PathBuf,
     pub config_path: PathBuf,
-    pub config: Mutex<LauncherConfig>,
+    pub config: Arc<Mutex<LauncherConfig>>,
     pub initial_warning: Mutex<Option<String>>,
     pub server: Arc<AsyncMutex<Option<ServerHandle>>>,
     pub active_build: Arc<AsyncMutex<Option<ActiveBuildHandle>>>,
@@ -137,7 +137,7 @@ impl AppState {
         Ok(Self {
             app_data_dir,
             config_path,
-            config: Mutex::new(loaded.config),
+            config: Arc::new(Mutex::new(loaded.config)),
             initial_warning: Mutex::new(loaded.warning),
             server: Arc::new(AsyncMutex::new(None)),
             active_build: Arc::new(AsyncMutex::new(None)),
@@ -647,16 +647,16 @@ async fn build_branch_snapshot_cmd(
     branch: String,
 ) -> Result<(), AppError> {
     let sink = state.build_log_sink(&app);
-    start_branch_snapshot_build(
-        app,
-        state.app_data_dir.clone(),
-        state.versions_dir(),
-        branch,
-        state.active_build.clone(),
-        state.cached_dir_sizes.clone(),
-        sink,
-    )
-    .await
+    let build_ctx = BranchBuildContext {
+        app_data_dir: state.app_data_dir.clone(),
+        config_path: state.config_path.clone(),
+        config_mutex: state.config.clone(),
+        server_mutex: state.server.clone(),
+        versions_root: state.versions_dir(),
+        active_build: state.active_build.clone(),
+        storage_cache: state.cached_dir_sizes.clone(),
+    };
+    start_branch_snapshot_build(app, build_ctx, branch, sink).await
 }
 
 async fn ensure_server_running_inner(

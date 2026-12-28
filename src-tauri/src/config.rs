@@ -71,6 +71,12 @@ pub struct LauncherConfig {
     pub per_channel_port: bool,
     #[serde(default)]
     pub friend_mode: bool,
+    #[serde(default = "default_true")]
+    pub auto_activate_updated_build: bool,
+    #[serde(default)]
+    pub last_npm_ci_sec: Option<u32>,
+    #[serde(default)]
+    pub last_npm_build_sec: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +118,9 @@ impl Default for LauncherConfig {
             auto_track_latest_dev: true,
             per_channel_port: false,
             friend_mode: false,
+            auto_activate_updated_build: true,
+            last_npm_ci_sec: None,
+            last_npm_build_sec: None,
         }
     }
 }
@@ -429,6 +438,9 @@ mod tests {
             auto_track_latest_dev: false,
             per_channel_port: true,
             friend_mode: true,
+            auto_activate_updated_build: false,
+            last_npm_ci_sec: Some(18),
+            last_npm_build_sec: Some(12),
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");

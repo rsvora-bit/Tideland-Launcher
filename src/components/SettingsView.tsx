@@ -197,6 +197,22 @@ export function SettingsView({
             Lokální HTTP server běží přímo uvnitř procesu launcheru — po zavření okna se port na{' '}
             <code>127.0.0.1</code> vždy automaticky uvolní.
           </p>
+
+          <div className="toggle-row" style={{ marginTop: '12px' }}>
+            <div>
+              <div className="field-label">Automaticky aktivovat nově sestavenou verzi</div>
+              <div className="field-hint">
+                Po dokončení buildu větve automaticky přepne aktivní kanál na novou verzi.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Automaticky aktivovat nově sestavenou verzi"
+              className="toggle-checkbox"
+              checked={config.autoActivateUpdatedBuild ?? true}
+              onChange={(e) => commitConfig({ autoActivateUpdatedBuild: e.target.checked })}
+            />
+          </div>
         </section>
 
         <section className="glass-card">

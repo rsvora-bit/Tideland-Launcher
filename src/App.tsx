@@ -10,6 +10,7 @@ import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { VersionsView } from './components/VersionsView';
 import type {
+  BuildStatusEvent,
   DownloadProgressEvent,
   GithubReleaseInfo,
   InstalledVersion,
@@ -37,6 +38,9 @@ const DEFAULT_CONFIG: LauncherConfig = {
   autoTrackLatestDev: true,
   perChannelPort: false,
   friendMode: false,
+  autoActivateUpdatedBuild: true,
+  lastNpmCiSec: null,
+  lastNpmBuildSec: null,
 };
 
 type PendingConfirm =
@@ -58,6 +62,7 @@ export function App() {
   const [logsOpen, setLogsOpen] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [buildRunning, setBuildRunning] = useState(false);
+  const [buildStatus, setBuildStatus] = useState<BuildStatusEvent | null>(null);
   const [launching, setLaunching] = useState(false);
   const [importingZip, setImportingZip] = useState(false);
 
@@ -126,11 +131,34 @@ export function App() {
     try {
       const res = await launcherApi.checkUpdates(force);
       setUpdates(res);
-      if (force && res.launcherUpdate?.updateAvailable) {
-        setBanner({
-          kind: 'warn',
-          text: `Vyšla nová verze Tideland Launcheru (${res.launcherUpdate.latestTag}).`,
-        });
+      if (force) {
+        const pendingBranches = res.branchUpdates.filter((b) => b.updateAvailable);
+        if (res.launcherUpdate?.updateAvailable) {
+          setBanner({
+            kind: 'warn',
+            text: `Vyšla nová verze Tideland Launcheru (${res.launcherUpdate.latestTag}).`,
+          });
+        } else if (res.gitError && pendingBranches.length === 0) {
+          setBanner({ kind: 'error', text: res.gitError });
+        } else if (res.releasesError && res.releases.length === 0) {
+          setBanner({ kind: 'warn', text: res.releasesError });
+        } else if (pendingBranches.length > 0) {
+          const names = pendingBranches.map((b) => b.branch).join(', ');
+          const totalCommits = pendingBranches.reduce(
+            (sum, b) => sum + (b.commitsAhead ?? b.newCommits.length),
+            0
+          );
+          const commitSuffix = totalCommits > 0 ? ` (+${totalCommits} commitů)` : '';
+          setBanner({
+            kind: 'warn',
+            text: `Dostupná aktualizace pro ${names}${commitSuffix}`,
+          });
+        } else {
+          setBanner({
+            kind: 'success',
+            text: `Vše je aktuální (${res.checkedAt})`,
+          });
+        }
       }
     } catch (err) {
       const parsed = normalizeAppError(err);
@@ -165,11 +193,21 @@ export function App() {
 
       const uBuild = await launcherApi.onBuildStatus((ev) => {
         setBuildRunning(ev.running);
-        if (!ev.running) {
-          setBanner({
-            kind: ev.success ? 'success' : ev.cancelled ? 'warn' : 'error',
-            text: ev.message,
-          });
+        if (ev.running) {
+          setBuildStatus(ev);
+        } else {
+          setBuildStatus(null);
+          if (ev.success && ev.installedVersionId) {
+            setBanner({
+              kind: 'success',
+              text: `Aktualizováno na ${ev.installedVersionName ?? ev.installedVersionId} — připraveno ke hře`,
+            });
+          } else {
+            setBanner({
+              kind: ev.success ? 'success' : ev.cancelled ? 'warn' : 'error',
+              text: ev.message,
+            });
+          }
           void loadSnapshot({ silent: true });
           if (ev.success) {
             void handleCheckUpdates(false);
@@ -621,6 +659,7 @@ export function App() {
               lastUpdates={updates}
               checkingUpdates={checkingUpdates}
               buildRunning={buildRunning}
+              buildStatus={buildStatus}
               onSelectSource={handleSelectSource}
               onPickDevRepo={handlePickDevRepo}
               onBuildDev={handleBuildDev}
@@ -743,6 +782,7 @@ export function App() {
           devStatus={devStatus}
           activeVersionExists={activeVersionExists}
           buildRunning={buildRunning}
+          buildStatus={buildStatus}
           downloadProgress={downloadProgress}
           launching={launching}
           logsOpen={logsOpen}

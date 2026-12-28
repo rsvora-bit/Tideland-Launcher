@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import type {
   BrowserDetection,
+  BuildStatusEvent,
   DevRepoStatus,
   DownloadProgressEvent,
   LauncherConfig,
@@ -15,6 +17,7 @@ interface ActionDockProps {
   devStatus: DevRepoStatus;
   activeVersionExists: boolean;
   buildRunning: boolean;
+  buildStatus: BuildStatusEvent | null;
   downloadProgress: DownloadProgressEvent | null;
   launching: boolean;
   logsOpen: boolean;
@@ -36,6 +39,7 @@ export function ActionDock({
   devStatus,
   activeVersionExists,
   buildRunning,
+  buildStatus,
   downloadProgress,
   launching,
   logsOpen,
@@ -48,6 +52,21 @@ export function ActionDock({
   onCancelBuild,
   onStopServer,
 }: ActionDockProps) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!buildRunning || !buildStatus?.startedAtMs) {
+      setElapsedSec(0);
+      return;
+    }
+    const update = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - buildStatus.startedAtMs!) / 1000)));
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [buildRunning, buildStatus?.startedAtMs]);
+
   const devBlockedByFriendMode = config.activeSource === 'dev' && config.friendMode;
   const needsDevBuild =
     !config.friendMode &&
@@ -117,9 +136,30 @@ export function ActionDock({
         {buildRunning && (
           <div className="inline-group">
             <div className="progress-track" aria-label="Průběh sestavení">
-              <div className="progress-fill progress-indeterminate" />
+              <div
+                className={`progress-fill ${
+                  buildStatus?.step && buildStatus?.totalSteps ? '' : 'progress-indeterminate'
+                }`}
+                style={
+                  buildStatus?.step && buildStatus?.totalSteps
+                    ? {
+                        width: `${Math.round(
+                          (buildStatus.step / buildStatus.totalSteps) * 100
+                        )}%`,
+                      }
+                    : undefined
+                }
+              />
             </div>
-            <span className="field-hint">Sestavuji build…</span>
+            <span className="field-hint">
+              {buildStatus?.message ?? 'Sestavuji build…'}
+              {buildStatus?.startedAtMs ? ` (${elapsedSec} s` : ''}
+              {buildStatus?.startedAtMs && buildStatus?.estimatedTotalSec
+                ? ` / ~${buildStatus.estimatedTotalSec} s)`
+                : buildStatus?.startedAtMs
+                  ? ')'
+                  : ''}
+            </span>
           </div>
         )}
 

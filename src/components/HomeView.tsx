@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { formatBytes, launcherApi } from '../api/launcher';
 import type {
   BranchUpdateInfo,
+  BuildStatusEvent,
   DevRepoStatus,
   InstalledVersion,
   LauncherConfig,
@@ -23,6 +24,7 @@ interface HomeViewProps {
   lastUpdates: UpdateCheckResult | null;
   checkingUpdates: boolean;
   buildRunning: boolean;
+  buildStatus: BuildStatusEvent | null;
   onSelectSource: (source: string) => void;
   onPickDevRepo: () => void;
   onBuildDev: () => void;
@@ -55,6 +57,7 @@ export function HomeView({
   lastUpdates,
   checkingUpdates,
   buildRunning,
+  buildStatus,
   onSelectSource,
   onPickDevRepo,
   onBuildDev,
@@ -350,8 +353,8 @@ export function HomeView({
                 {checkingUpdates
                   ? 'Kontroluji…'
                   : totalPendingBranchUpdates > 0
-                    ? `Aktualizovat (${totalPendingBranchUpdates})`
-                    : 'Aktualizovat'}
+                    ? `Zkontrolovat aktualizace (${totalPendingBranchUpdates})`
+                    : 'Zkontrolovat aktualizace'}
               </button>
               {activeBranchUpdate?.updateAvailable && !buildRunning && (
                 <button
@@ -360,13 +363,53 @@ export function HomeView({
                   onClick={() => onBuildBranch(activeBranchUpdate.branch)}
                 >
                   {activeBranchUpdate.notInstalledYet
-                    ? `Sestavit ${activeBranchUpdate.branch}`
-                    : `Sestavit aktualizaci (${activeBranchUpdate.remoteShortSha})`}
+                    ? `Stáhnout a sestavit (${activeBranchUpdate.remoteShortSha})`
+                    : `Aktualizovat a sestavit (${activeBranchUpdate.remoteShortSha})`}
                 </button>
               )}
             </div>
+            {isDev && !config.friendMode && (
+              <span className="field-hint" style={{ textAlign: 'right' }}>
+                Kontrola se týká větví v interní <code>git-cache</code> (nikoli lokální složky).{' '}
+                <button type="button" className="inline-link" onClick={onGoToVersions}>
+                  Knihovna verzí
+                </button>
+              </span>
+            )}
           </div>
         </div>
+
+        {checkingUpdates && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div className="progress-track" style={{ width: '100%' }}>
+              <div className="progress-fill progress-indeterminate" />
+            </div>
+            <span className="field-hint">Ověřuji větve a GitHub Releases…</span>
+          </div>
+        )}
+
+        {buildRunning && buildStatus && (
+          <div className="banner banner-warn" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <strong>{buildStatus.message}</strong>
+              {buildStatus.estimatedTotalSec && buildStatus.startedAtMs && (
+                <span className="field-hint" style={{ fontFamily: 'var(--font-mono)' }}>
+                  Odhad ~{buildStatus.estimatedTotalSec} s
+                </span>
+              )}
+            </div>
+            <div className="progress-track" style={{ width: '100%' }}>
+              <div
+                className={`progress-fill ${buildStatus.step && buildStatus.totalSteps ? '' : 'progress-indeterminate'}`}
+                style={
+                  buildStatus.step && buildStatus.totalSteps
+                    ? { width: `${Math.round((buildStatus.step / buildStatus.totalSteps) * 100)}%` }
+                    : undefined
+                }
+              />
+            </div>
+          </div>
+        )}
 
         {quickSlots.length > 0 && (
           <div className="slot-pills" aria-label="Rychlé přepnutí slotů">

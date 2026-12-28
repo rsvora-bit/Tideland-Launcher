@@ -29,6 +29,9 @@ export interface LauncherConfig {
   autoTrackLatestDev: boolean;
   perChannelPort: boolean;
   friendMode: boolean;
+  autoActivateUpdatedBuild?: boolean;
+  lastNpmCiSec?: number | null;
+  lastNpmBuildSec?: number | null;
 }
 
 export interface ServerStatus {
@@ -215,6 +218,13 @@ export interface BuildStatusEvent {
   cancelled: boolean;
   exitCode: number | null;
   message: string;
+  step?: number;
+  totalSteps?: number;
+  phase?: 'git' | 'deps' | 'build' | 'install' | string;
+  startedAtMs?: number;
+  estimatedTotalSec?: number;
+  installedVersionId?: string;
+  installedVersionName?: string;
 }
 
 export interface DownloadProgressEvent {

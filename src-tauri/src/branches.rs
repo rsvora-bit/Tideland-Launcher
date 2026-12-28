@@ -902,20 +902,54 @@ async fn run_cancellable_npm_step(
     Ok(())
 }
 
+pub struct BranchBuildContext {
+    pub app_data_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub config_mutex: Arc<std::sync::Mutex<LauncherConfig>>,
+    pub server_mutex: Arc<Mutex<Option<crate::server::ServerHandle>>>,
+    pub versions_root: PathBuf,
+    pub active_build: Arc<Mutex<Option<ActiveBuildHandle>>>,
+    pub storage_cache: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
+}
+
+fn emit_branch_step(
+    app: &AppHandle,
+    step: u8,
+    phase: &str,
+    started_at_ms: u64,
+    estimated_total_sec: u32,
+    message: String,
+) {
+    let _ = app.emit(
+        "build-status",
+        BuildStatusEvent {
+            running: true,
+            success: None,
+            cancelled: false,
+            exit_code: None,
+            message,
+            step: Some(step),
+            total_steps: Some(4),
+            phase: Some(phase.to_string()),
+            started_at_ms: Some(started_at_ms),
+            estimated_total_sec: Some(estimated_total_sec),
+            installed_version_id: None,
+            installed_version_name: None,
+        },
+    );
+}
+
 pub async fn start_branch_snapshot_build(
     app: AppHandle,
-    app_data_dir: PathBuf,
-    versions_root: PathBuf,
+    ctx: BranchBuildContext,
     branch: String,
-    active_build: Arc<Mutex<Option<ActiveBuildHandle>>>,
-    storage_cache: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
     log_sink: Arc<dyn Fn(&str, &str) + Send + Sync>,
 ) -> Result<(), AppError> {
     let valid_branch = validate_branch_name(&branch)?.to_string();
     platform::npm_executable()?;
     check_git_available()?;
 
-    let mut guard = active_build.lock().await;
+    let mut guard = ctx.active_build.lock().await;
     if guard.is_some() {
         return Err(AppError::conflict(
             "Momentálně již probíhá jiný build.",
@@ -930,15 +964,31 @@ pub async fn start_branch_snapshot_build(
     });
     drop(guard);
 
-    let _ = app.emit(
-        "build-status",
-        BuildStatusEvent {
-            running: true,
-            success: None,
-            cancelled: false,
-            exit_code: None,
-            message: format!("Připravuji interní klon pro větev {valid_branch}…"),
-        },
+    let started_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    let (est_ci, est_build, auto_activate) = ctx
+        .config_mutex
+        .lock()
+        .map(|c| {
+            (
+                c.last_npm_ci_sec.unwrap_or(20),
+                c.last_npm_build_sec.unwrap_or(12),
+                c.auto_activate_updated_build,
+            )
+        })
+        .unwrap_or((20, 12, true));
+    let estimated_total_sec = 4 + est_ci.min(180) + est_build.min(180);
+
+    emit_branch_step(
+        &app,
+        1,
+        "git",
+        started_at_ms,
+        estimated_total_sec,
+        format!("1/4 Git: stahuji a připravuji větev {valid_branch}…"),
     );
     log_sink(
         "info",
@@ -948,26 +998,59 @@ pub async fn start_branch_snapshot_build(
     tokio::spawn(async move {
         let result = execute_branch_build_pipeline(
             &app,
-            &app_data_dir,
-            &versions_root,
+            &ctx.app_data_dir,
+            &ctx.versions_root,
             &valid_branch,
-            &active_build,
+            &ctx.active_build,
             &cancelled_flag,
             &log_sink,
+            started_at_ms,
+            estimated_total_sec,
         )
         .await;
 
         {
-            let mut guard = active_build.lock().await;
+            let mut guard = ctx.active_build.lock().await;
             *guard = None;
         }
 
         let was_cancelled = cancelled_flag.load(Ordering::SeqCst);
-        if let Ok(mut cache_guard) = storage_cache.lock() {
+        if let Ok(mut cache_guard) = ctx.storage_cache.lock() {
             *cache_guard = None;
         }
         match result {
-            Ok(installed) => {
+            Ok((installed, npm_ci_sec, npm_build_sec)) => {
+                let mut should_stop_server = false;
+                if let Ok(mut cfg_guard) = ctx.config_mutex.lock() {
+                    if let Some(ci_s) = npm_ci_sec {
+                        cfg_guard.last_npm_ci_sec = Some(ci_s);
+                    }
+                    cfg_guard.last_npm_build_sec = Some(npm_build_sec);
+                    if auto_activate {
+                        let next_source = format!("version:{}", installed.id);
+                        if cfg_guard.active_source != next_source {
+                            cfg_guard.active_source = next_source;
+                            should_stop_server = true;
+                        }
+                    }
+                    let _ = crate::config::save_config_atomic(&ctx.config_path, &cfg_guard);
+                }
+
+                if should_stop_server {
+                    let mut srv_guard = ctx.server_mutex.lock().await;
+                    if let Some(handle) = srv_guard.take() {
+                        let old_port = handle.port;
+                        handle.stop().await;
+                        log_sink(
+                            "info",
+                            &format!(
+                                "Server na portu {old_port} zastaven kvůli automatické aktivaci {}.",
+                                installed.id
+                            ),
+                        );
+                    }
+                }
+
                 let message = format!(
                     "Větev {} ({}) byla sestavena a uložena jako {}.",
                     valid_branch,
@@ -987,6 +1070,13 @@ pub async fn start_branch_snapshot_build(
                         cancelled: false,
                         exit_code: Some(0),
                         message,
+                        step: Some(4),
+                        total_steps: Some(4),
+                        phase: Some("install".to_string()),
+                        started_at_ms: Some(started_at_ms),
+                        estimated_total_sec: Some(estimated_total_sec),
+                        installed_version_id: Some(installed.id.clone()),
+                        installed_version_name: Some(installed.name.clone()),
                     },
                 );
             }
@@ -995,13 +1085,7 @@ pub async fn start_branch_snapshot_build(
                 log_sink(if cancelled { "warn" } else { "error" }, &err.message);
                 let _ = app.emit(
                     "build-status",
-                    BuildStatusEvent {
-                        running: false,
-                        success: Some(false),
-                        cancelled,
-                        exit_code: None,
-                        message: err.message,
-                    },
+                    BuildStatusEvent::simple(false, Some(false), cancelled, None, err.message),
                 );
             }
         }
@@ -1010,6 +1094,7 @@ pub async fn start_branch_snapshot_build(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_branch_build_pipeline(
     app: &AppHandle,
     app_data_dir: &Path,
@@ -1018,7 +1103,9 @@ async fn execute_branch_build_pipeline(
     active_build: &Arc<Mutex<Option<ActiveBuildHandle>>>,
     cancelled_flag: &Arc<AtomicBool>,
     log_sink: &Arc<dyn Fn(&str, &str) + Send + Sync>,
-) -> Result<InstalledVersion, AppError> {
+    started_at_ms: u64,
+    estimated_total_sec: u32,
+) -> Result<(InstalledVersion, Option<u32>, u32), AppError> {
     let app_dir_owned = app_data_dir.to_path_buf();
     let branch_owned = branch.to_string();
 
@@ -1107,17 +1194,16 @@ async fn execute_branch_build_pipeline(
         ));
     }
 
-    if needs_npm_ci {
-        let _ = app.emit(
-            "build-status",
-            BuildStatusEvent {
-                running: true,
-                success: None,
-                cancelled: false,
-                exit_code: None,
-                message: format!("Instaluji závislosti (`npm ci`) pro {branch}…"),
-            },
+    let npm_ci_sec = if needs_npm_ci {
+        emit_branch_step(
+            app,
+            2,
+            "deps",
+            started_at_ms,
+            estimated_total_sec,
+            format!("2/4 Závislosti: instaluji balíčky (`npm ci`) pro {branch}…"),
         );
+        let ci_start = Instant::now();
         run_cancellable_npm_step(
             &worktree_dir,
             &["ci"],
@@ -1131,23 +1217,24 @@ async fn execute_branch_build_pipeline(
         if let Some(hash) = &lock_sha {
             let _ = fs::write(worktree_dir.join(".launcher-lock.sha256"), hash.as_bytes());
         }
+        Some(ci_start.elapsed().as_secs().max(1) as u32)
     } else {
         log_sink(
             "info",
-            "Závislosti `node_modules` odpovídají package-lock.json — přeskakuji `npm ci`.",
+            "Závislosti `node_modules` odpovídají package-lock.json — přeskakuji `npm ci` (přechod na 3/4).",
         );
-    }
+        None
+    };
 
-    let _ = app.emit(
-        "build-status",
-        BuildStatusEvent {
-            running: true,
-            success: None,
-            cancelled: false,
-            exit_code: None,
-            message: format!("Sestavuji {branch} (`npm run build`)…"),
-        },
+    emit_branch_step(
+        app,
+        3,
+        "build",
+        started_at_ms,
+        estimated_total_sec,
+        format!("3/4 Build: sestavuji {branch} (`npm run build`)…"),
     );
+    let build_start = Instant::now();
     run_cancellable_npm_step(
         &worktree_dir,
         &["run", "build"],
@@ -1157,10 +1244,20 @@ async fn execute_branch_build_pipeline(
         &format!("Spouštím `npm.cmd run build` pro větev {branch}…"),
     )
     .await?;
+    let npm_build_sec = build_start.elapsed().as_secs().max(1) as u32;
+
+    emit_branch_step(
+        app,
+        4,
+        "install",
+        started_at_ms,
+        estimated_total_sec,
+        format!("4/4 Ukládám verzi {branch} do knihovny…"),
+    );
 
     let versions_owned = versions_root.to_path_buf();
     let branch_owned = branch.to_string();
-    tokio::task::spawn_blocking(move || {
+    let installed = tokio::task::spawn_blocking(move || {
         let dist_dir = worktree_dir.join("dist");
         let changelog_snapshot = read_bounded_changelog_snapshot(&worktree_dir);
         let short_sha: String = sha.chars().take(7).collect();
@@ -1196,7 +1293,9 @@ async fn execute_branch_build_pipeline(
         )
     })
     .await
-    .map_err(|err| AppError::io("Ukládání sestavené verze selhalo.", err))?
+    .map_err(|err| AppError::io("Ukládání sestavené verze selhalo.", err))??;
+
+    Ok((installed, npm_ci_sec, npm_build_sec))
 }
 
 #[cfg(test)]
