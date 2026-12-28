@@ -1,0 +1,208 @@
+use crate::config::{BrowserChoice, ProfileMode};
+use crate::error::AppError;
+use crate::platform;
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use url::Url;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserLaunchResult {
+    pub browser_name: String,
+    pub executable_path: String,
+    pub url: String,
+    pub profile_mode: ProfileMode,
+    pub benchmark_unbounded_fps: bool,
+    pub pid: u32,
+}
+
+pub fn validate_local_game_url(port: u16) -> Result<String, AppError> {
+    if port < 1024 {
+        return Err(AppError::invalid_input(
+            "Port pro spuštění hry není platný.",
+            format!("port={port}"),
+        ));
+    }
+
+    let raw = format!("http://127.0.0.1:{port}/");
+    let parsed = Url::parse(&raw).map_err(|err| {
+        AppError::invalid_input("Nepodařilo se sestavit platnou lokální URL hry.", err.to_string())
+    })?;
+
+    if parsed.scheme() != "http"
+        || parsed.host_str() != Some("127.0.0.1")
+        || parsed.port() != Some(port)
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(AppError::invalid_input(
+            "Otevíraná URL adresa hry nesplňuje omezení na 127.0.0.1.",
+            raw,
+        ));
+    }
+
+    Ok(parsed.to_string())
+}
+
+pub fn resolve_browser_executable(
+    choice: BrowserChoice,
+    custom_path: Option<&str>,
+) -> Result<(String, PathBuf), AppError> {
+    let detected = platform::detect_browsers()?;
+
+    match choice {
+        BrowserChoice::Auto => {
+            if let Some(chrome) = detected.chrome_path {
+                return Ok(("Google Chrome".to_string(), PathBuf::from(chrome)));
+            }
+            if let Some(edge) = detected.edge_path {
+                return Ok(("Microsoft Edge".to_string(), PathBuf::from(edge)));
+            }
+            Err(AppError::not_found(
+                "V systému nebyl nalezen Google Chrome ani Microsoft Edge. Nastavte vlastní cestu k prohlížeči v Nastavení.",
+                "Neither Chrome nor Edge found in standard Windows directories",
+            ))
+        }
+        BrowserChoice::Chrome => {
+            let Some(chrome) = detected.chrome_path else {
+                return Err(AppError::not_found(
+                    "Google Chrome nebyl na tomto počítači nalezen. Zvolte Auto, Edge nebo vlastní prohlížeč.",
+                    "Chrome executable not found",
+                ));
+            };
+            Ok(("Google Chrome".to_string(), PathBuf::from(chrome)))
+        }
+        BrowserChoice::Edge => {
+            let Some(edge) = detected.edge_path else {
+                return Err(AppError::not_found(
+                    "Microsoft Edge nebyl na tomto počítači nalezen. Zvolte Chrome nebo vlastní prohlížeč.",
+                    "Edge executable not found",
+                ));
+            };
+            Ok(("Microsoft Edge".to_string(), PathBuf::from(edge)))
+        }
+        BrowserChoice::Custom => {
+            let raw = custom_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::invalid_input(
+                        "V Nastavení není vyplněná cesta k vlastnímu prohlížeči.",
+                        "customBrowserPath is empty",
+                    )
+                })?;
+            let path = PathBuf::from(raw);
+            if !path.is_file() {
+                return Err(AppError::not_found(
+                    "Zadaný spustitelný soubor vlastního prohlížeče neexistuje.",
+                    path.display().to_string(),
+                ));
+            }
+            Ok(("Vlastní prohlížeč".to_string(), path))
+        }
+    }
+}
+
+pub fn build_launch_args(
+    port: u16,
+    profile_mode: ProfileMode,
+    isolated_profile_dir: &Path,
+    benchmark_unbounded_fps: bool,
+) -> Result<(String, Vec<OsString>), AppError> {
+    let url = validate_local_game_url(port)?;
+    let mut args: Vec<OsString> = Vec::with_capacity(4);
+    args.push(OsString::from(format!("--app={url}")));
+
+    if profile_mode == ProfileMode::Isolated {
+        let mut dir_arg = OsString::from("--user-data-dir=");
+        dir_arg.push(isolated_profile_dir.as_os_str());
+        args.push(dir_arg);
+    }
+
+    if benchmark_unbounded_fps {
+        args.push(OsString::from("--disable-frame-rate-limit"));
+    }
+
+    Ok((url, args))
+}
+
+pub fn launch_browser_app(
+    app_data_dir: &Path,
+    port: u16,
+    browser_choice: BrowserChoice,
+    custom_browser_path: Option<&str>,
+    profile_mode: ProfileMode,
+    benchmark_unbounded_fps: bool,
+) -> Result<BrowserLaunchResult, AppError> {
+    let (browser_name, exe_path) =
+        resolve_browser_executable(browser_choice, custom_browser_path)?;
+
+    let isolated_dir = app_data_dir.join("browser-profiles").join("isolated");
+    if profile_mode == ProfileMode::Isolated {
+        std::fs::create_dir_all(&isolated_dir).map_err(|err| {
+            AppError::io(
+                "Nepodařilo se připravit složku odděleného profilu prohlížeče.",
+                err,
+            )
+        })?;
+    }
+
+    let (url, args) = build_launch_args(
+        port,
+        profile_mode,
+        &isolated_dir,
+        benchmark_unbounded_fps,
+    )?;
+
+    let child = Command::new(&exe_path).args(&args).spawn().map_err(|err| {
+        AppError::io(
+            format!("Nepodařilo se spustit prohlížeč {browser_name}."),
+            err,
+        )
+    })?;
+
+    Ok(BrowserLaunchResult {
+        browser_name,
+        executable_path: exe_path.to_string_lossy().to_string(),
+        url,
+        profile_mode,
+        benchmark_unbounded_fps,
+        pid: child.id(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_safe_args_with_spaces_and_czech_diacritics() {
+        let profile = PathBuf::from(r"C:\Users\Řehoř Novák\AppData\Local\TidelandLauncher\browser-profiles\isolated");
+        let (url, args) = build_launch_args(4173, ProfileMode::Isolated, &profile, true)
+            .expect("build args");
+
+        assert_eq!(url, "http://127.0.0.1:4173/");
+        assert_eq!(args.len(), 3);
+        assert_eq!(args[0], OsString::from("--app=http://127.0.0.1:4173/"));
+        assert_eq!(
+            args[1],
+            OsString::from(
+                r"--user-data-dir=C:\Users\Řehoř Novák\AppData\Local\TidelandLauncher\browser-profiles\isolated"
+            )
+        );
+        assert_eq!(args[2], OsString::from("--disable-frame-rate-limit"));
+    }
+
+    #[test]
+    fn rejects_invalid_port_in_url_validation() {
+        assert!(validate_local_game_url(80).is_err());
+        assert!(validate_local_game_url(0).is_err());
+        assert_eq!(
+            validate_local_game_url(4173).expect("valid"),
+            "http://127.0.0.1:4173/"
+        );
+    }
+}

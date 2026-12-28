@@ -1,0 +1,500 @@
+use crate::error::AppError;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{header, HeaderValue, Method, Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Router;
+use chrono::Local;
+use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio_util::io::ReaderStream;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStatus {
+    pub running: bool,
+    pub port: Option<u16>,
+    pub url: Option<String>,
+    pub source_id: Option<String>,
+    pub source_label: Option<String>,
+    pub root_dir: Option<String>,
+    pub started_at: Option<String>,
+}
+
+pub struct ServerHandle {
+    pub port: u16,
+    pub source_id: String,
+    pub source_label: String,
+    pub root_dir: PathBuf,
+    pub started_at: String,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    join_handle: Option<JoinHandle<()>>,
+}
+
+impl ServerHandle {
+    pub fn status(&self) -> ServerStatus {
+        ServerStatus {
+            running: true,
+            port: Some(self.port),
+            url: Some(format!("http://127.0.0.1:{}/", self.port)),
+            source_id: Some(self.source_id.clone()),
+            source_label: Some(self.source_label.clone()),
+            root_dir: Some(self.root_dir.to_string_lossy().to_string()),
+            started_at: Some(self.started_at.clone()),
+        }
+    }
+
+    pub async fn stop(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.join_handle.take() {
+            let mut handle = handle;
+            if tokio::time::timeout(std::time::Duration::from_secs(3), &mut handle)
+                .await
+                .is_err()
+            {
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ServerState {
+    canonical_root: Arc<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathValidation {
+    File(PathBuf),
+    SpaFallback,
+    NotFound,
+    Forbidden,
+    BadRequest,
+}
+
+pub async fn start_server(
+    root_dir: PathBuf,
+    port: u16,
+    source_id: String,
+    source_label: String,
+) -> Result<ServerHandle, AppError> {
+    if port < 1024 {
+        return Err(AppError::invalid_input(
+            "Port serveru musí být alespoň 1024.",
+            format!("port={port}"),
+        ));
+    }
+
+    if !root_dir.is_dir() {
+        return Err(AppError::not_found(
+            "Složka s buildem hry neexistuje.",
+            root_dir.display().to_string(),
+        ));
+    }
+
+    let canonical_root = tokio::fs::canonicalize(&root_dir).await.map_err(|err| {
+        AppError::io("Nepodařilo se zkanonikalizovat složku buildu.", err)
+    })?;
+
+    let index_file = canonical_root.join("index.html");
+    if !index_file.is_file() {
+        return Err(AppError::not_found(
+            "Ve vybraném buildu chybí index.html. Nejprve projekt sestavte nebo vyberte platnou verzi.",
+            index_file.display().to_string(),
+        ));
+    }
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = TcpListener::bind(addr).await.map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AddrInUse {
+            AppError::conflict(
+                format!(
+                    "Port {port} je obsazen jiným programem. Zavřete aplikaci na tomto portu nebo nastavte jiný port."
+                ),
+                err.to_string(),
+            )
+        } else {
+            AppError::io(
+                format!("Nepodařilo se spustit lokální server na 127.0.0.1:{port}."),
+                err,
+            )
+        }
+    })?;
+
+    let router = build_router(canonical_root.clone());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+    let join_handle = tokio::spawn(async move {
+        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+            let _ = shutdown_rx.await;
+        });
+        let _ = server.await;
+    });
+
+    Ok(ServerHandle {
+        port,
+        source_id,
+        source_label,
+        root_dir: canonical_root,
+        started_at: Local::now().format("%H:%M:%S").to_string(),
+        shutdown_tx: Some(shutdown_tx),
+        join_handle: Some(join_handle),
+    })
+}
+
+pub fn build_router(canonical_root: PathBuf) -> Router {
+    let state = ServerState {
+        canonical_root: Arc::new(canonical_root),
+    };
+    Router::new().fallback(serve_asset).with_state(state)
+}
+
+async fn serve_asset(State(state): State<ServerState>, req: Request<Body>) -> Response {
+    let method = req.method().clone();
+    if method != Method::GET && method != Method::HEAD {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Metoda není podporována.",
+        )
+            .into_response();
+    }
+
+    let raw_path = req.uri().path();
+    let resolution = resolve_safe_request(&state.canonical_root, raw_path).await;
+
+    let file_path = match resolution {
+        PathValidation::File(p) => p,
+        PathValidation::SpaFallback => state.canonical_root.join("index.html"),
+        PathValidation::NotFound => {
+            return (StatusCode::NOT_FOUND, "404 Not Found").into_response();
+        }
+        PathValidation::Forbidden => {
+            return (StatusCode::FORBIDDEN, "403 Forbidden").into_response();
+        }
+        PathValidation::BadRequest => {
+            return (StatusCode::BAD_REQUEST, "400 Bad Request").into_response();
+        }
+    };
+
+    let canonical_target = match tokio::fs::canonicalize(&file_path).await {
+        Ok(p) => p,
+        Err(_) => return (StatusCode::NOT_FOUND, "404 Not Found").into_response(),
+    };
+    if !canonical_target.starts_with(state.canonical_root.as_ref()) {
+        return (StatusCode::FORBIDDEN, "403 Forbidden").into_response();
+    }
+
+    let file = match tokio::fs::File::open(&canonical_target).await {
+        Ok(f) => f,
+        Err(_) => return (StatusCode::NOT_FOUND, "404 Not Found").into_response(),
+    };
+
+    let size = file.metadata().await.map(|m| m.len()).ok();
+    let mime = mime_for_path(&canonical_target);
+    let is_html = canonical_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+        .unwrap_or(false);
+
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static(mime))
+        .header(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+
+    if is_html {
+        builder = builder.header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+        );
+    }
+
+    if let Some(len) = size {
+        builder = builder.header(header::CONTENT_LENGTH, len);
+    }
+
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        let stream = ReaderStream::new(file);
+        Body::from_stream(stream)
+    };
+
+    builder
+        .body(body)
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "500 Error").into_response())
+}
+
+pub async fn resolve_safe_request(canonical_root: &Path, raw_uri_path: &str) -> PathValidation {
+    let lower_raw = raw_uri_path.to_ascii_lowercase();
+    if raw_uri_path.contains('\\')
+        || raw_uri_path.contains('\0')
+        || lower_raw.contains("%5c")
+        || lower_raw.contains("%00")
+    {
+        return PathValidation::Forbidden;
+    }
+
+    let decoded = match percent_decode_str(raw_uri_path).decode_utf8() {
+        Ok(s) => s,
+        Err(_) => return PathValidation::BadRequest,
+    };
+
+    if decoded.contains('\\') || decoded.contains('\0') {
+        return PathValidation::Forbidden;
+    }
+
+    let trimmed = decoded.trim_start_matches('/');
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == ".." || seg == "." || seg.contains(':') {
+            return PathValidation::Forbidden;
+        }
+        segments.push(seg);
+    }
+
+    if segments.is_empty() {
+        let root_index = canonical_root.join("index.html");
+        return match tokio::fs::canonicalize(&root_index).await {
+            Ok(p) if p.starts_with(canonical_root) && p.is_file() => PathValidation::File(p),
+            _ => PathValidation::NotFound,
+        };
+    }
+
+    let mut candidate = canonical_root.to_path_buf();
+    for seg in &segments {
+        candidate.push(seg);
+    }
+
+    if let Ok(meta) = tokio::fs::metadata(&candidate).await {
+        if let Ok(canonical_target) = tokio::fs::canonicalize(&candidate).await {
+            if !canonical_target.starts_with(canonical_root) {
+                return PathValidation::Forbidden;
+            }
+            if meta.is_file() {
+                return PathValidation::File(canonical_target);
+            }
+            if meta.is_dir() {
+                let dir_index = canonical_target.join("index.html");
+                if let Ok(canonical_idx) = tokio::fs::canonicalize(&dir_index).await {
+                    if canonical_idx.starts_with(canonical_root) && canonical_idx.is_file() {
+                        return PathValidation::File(canonical_idx);
+                    }
+                }
+            }
+        }
+    }
+
+    let last_segment = segments.last().copied().unwrap_or("");
+    if has_file_extension(last_segment) {
+        PathValidation::NotFound
+    } else {
+        PathValidation::SpaFallback
+    }
+}
+
+fn has_file_extension(segment: &str) -> bool {
+    segment.contains('.')
+}
+
+pub fn mime_for_path(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+
+    match ext.as_deref() {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("glb") => "model/gltf-binary",
+        Some("gltf") => "model/gltf+json",
+        Some("ktx2") => "image/ktx2",
+        Some("webp") => "image/webp",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ogg") => "audio/ogg",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+    use tokio::net::TcpListener;
+
+    async fn find_free_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        l.local_addr().expect("addr").port()
+    }
+
+    #[test]
+    fn mime_table_matches_required_types() {
+        assert_eq!(mime_for_path(Path::new("index.html")), "text/html; charset=utf-8");
+        assert_eq!(
+            mime_for_path(Path::new("main.mjs")),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(mime_for_path(Path::new("app.js")), "application/javascript; charset=utf-8");
+        assert_eq!(mime_for_path(Path::new("rapier.wasm")), "application/wasm");
+        assert_eq!(mime_for_path(Path::new("tree.glb")), "model/gltf-binary");
+        assert_eq!(mime_for_path(Path::new("coast.webp")), "image/webp");
+        assert_eq!(
+            mime_for_path(Path::new("manifest.json")),
+            "application/json; charset=utf-8"
+        );
+    }
+
+    #[tokio::test]
+    async fn blocks_path_traversal_and_backslashes() {
+        let dir = tempdir().expect("tempdir");
+        let dist = dir.path().join("dist");
+        fs::create_dir_all(&dist).expect("mkdir");
+        fs::write(dist.join("index.html"), "<html>ok</html>").expect("write");
+        fs::write(dir.path().join("secret.txt"), "secret").expect("write");
+
+        let canonical_root = fs::canonicalize(&dist).expect("canon");
+
+        assert_eq!(
+            resolve_safe_request(&canonical_root, "/../secret.txt").await,
+            PathValidation::Forbidden
+        );
+        assert_eq!(
+            resolve_safe_request(&canonical_root, "/%2e%2e/secret.txt").await,
+            PathValidation::Forbidden
+        );
+        assert_eq!(
+            resolve_safe_request(&canonical_root, "/assets/%2e%2e%2f%2e%2e/secret.txt").await,
+            PathValidation::Forbidden
+        );
+        assert_eq!(
+            resolve_safe_request(&canonical_root, "/assets\\evil.txt").await,
+            PathValidation::Forbidden
+        );
+        assert_eq!(
+            resolve_safe_request(&canonical_root, "/assets%5cevil.txt").await,
+            PathValidation::Forbidden
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_404_for_missing_extension_and_spa_fallback_for_routes() {
+        let dir = tempdir().expect("tempdir");
+        let dist = dir.path().join("dist");
+        fs::create_dir_all(dist.join("assets")).expect("mkdir");
+        fs::write(dist.join("index.html"), "<html>spa</html>").expect("write");
+        fs::write(dist.join("assets").join("tree.glb"), b"glTF").expect("write");
+
+        let port = find_free_port().await;
+        let handle = start_server(
+            dist.clone(),
+            port,
+            "test".to_string(),
+            "Test Build".to_string(),
+        )
+        .await
+        .expect("start_server");
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{port}");
+
+        let glb_resp = client
+            .get(format!("{base}/assets/tree.glb"))
+            .send()
+            .await
+            .expect("glb");
+        assert_eq!(glb_resp.status(), 200);
+        assert_eq!(
+            glb_resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("model/gltf-binary")
+        );
+
+        let missing_resp = client
+            .get(format!("{base}/assets/missing.glb"))
+            .send()
+            .await
+            .expect("missing");
+        assert_eq!(missing_resp.status(), 404);
+
+        // Use a raw TCP HTTP request so client URL normalization does not strip `/%2e%2e/`.
+        {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("raw connect");
+            stream
+                .write_all(
+                    format!("GET /%2e%2e/secret.txt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .expect("raw write");
+            let mut raw_resp = String::new();
+            stream.read_to_string(&mut raw_resp).await.expect("raw read");
+            assert!(
+                raw_resp.starts_with("HTTP/1.1 403"),
+                "Expected 403 Forbidden for raw traversal, got: {raw_resp}"
+            );
+        }
+
+        // Parallel asset fetching check (concurrent requests on tokio runtime)
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..16 {
+            let c = client.clone();
+            let u = format!("{base}/assets/tree.glb");
+            set.spawn(async move { c.get(u).send().await.expect("parallel get").status() });
+        }
+        while let Some(res) = set.join_next().await {
+            assert_eq!(res.expect("join"), 200);
+        }
+
+        let spa_resp = client
+            .get(format!("{base}/world/12"))
+            .send()
+            .await
+            .expect("spa");
+        assert_eq!(spa_resp.status(), 200);
+        assert_eq!(
+            spa_resp
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache, no-store, must-revalidate")
+        );
+        assert_eq!(spa_resp.text().await.expect("text"), "<html>spa</html>");
+
+        handle.stop().await;
+
+        // Verify port was truly released immediately after stop()
+        let rebound = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await;
+        assert!(rebound.is_ok(), "Port must be released after server stop");
+    }
+}
