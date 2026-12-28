@@ -1,4 +1,4 @@
-# Tideland Launcher v0.1.1
+# Tideland Launcher v0.2.0
 
 Desktopový launcher a testovací nástroj pro hru **Tideland** (`rsvora-bit/Tideland`) postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
 
@@ -8,66 +8,42 @@ Desktopový launcher a testovací nástroj pro hru **Tideland** (`rsvora-bit/Tid
 
 WebGL2 hry náročné na GPU (kompilace shaderů, Pointer Lock, vysoké FPS pro benchmarky) se v desktopových WebView někdy chovají jinak než v běžném prohlížeči. Tideland Launcher proto:
 
-1. Spravuje lokální dev repozitář i importované/stažené buildy hry.
-2. Spouští rychlý paralelní HTTP server (`axum` + `tokio`) výhradně na `127.0.0.1:<port>`.
+1. Spravuje interní buildy větví (`main` / `dev/*`), lokální dev repozitář i importované `.zip` / GitHub Releases balíky.
+2. Spouští rychlý paralelní HTTP server (`axum` + `tokio`) výhradně na `127.0.0.1:<port>` s `ETag` / `If-None-Match` (`304`) revalidací assetů, aby při přepínání verzí nikdy nezůstávaly staré `.glb` / `.webp` modely v cache prohlížeče.
 3. Otevírá hru v systémovém **Google Chrome** (nebo **Microsoft Edge**) v bezrámečkovém režimu `--app=http://127.0.0.1:<port>/`.
+
+## Funkce v0.2.0
+
+- **Multi-branch buildy v interní `git-cache/`:** stahování a čisté sestavení větví `main` i `dev/*` ve vlastní složce `%LOCALAPPDATA%\TidelandLauncher\git-cache\`, bez jakéhokoli zásahu do tvého pracovního repozitáře `Tideland`.
+- **Jednoklikové Aktualizovat & porovnání commitů:** porovnání sledovaných větví s nainstalovanými sloty, zobrazení nových commitů (`+N`), volitelný stav GitHub CI checků a tichá kontrola nových vydání `Tideland-Launcher`.
+- **Více verzí vedle sebe, připnutí (`pinned`) a čištění:** rychlé přepínání slotů na Hlavní obrazovce, ochrana proti nekompatibilním savům (volitelně **Oddělený port kanálů** `main` vs. `dev`) a úklid nepřipnutých buildů.
+- **Changelog 2.0:** bezpečný strukturovaný parser (`Přidáno`, `Opravy`, `Změny`, `Výkon`), inline čipy kódu, bezpečné odkazy na `rsvora-bit/Tideland`, přepínání mezi `Changelog`, `Release notes` a `Nové commity`, plus rozšířené zobrazení.
+- **Režim pro kamaráda & Export diagnostiky:** zjednodušené rozhraní bez vývojářských přepínačů + export sanitizovaného diagnostického reportu (`.json` bez osobních cest).
+- **Benchmark volby prohlížeče:** samostatné přepínače `--disable-frame-rate-limit`, `--disable-gpu-vsync` a volba rozlišení okna (`1280×720`, `1600×900`, `1920×1080`, `Maximalizované`).
+- **Knihovna verzí & Savy:** import lokálních `.zip` archivů (s ochranou proti *zip-slip*), GitHub Releases náhled, správa `.json` záloh savů a pomocník exportu pro v0.20 (s poznámkou o vestavěném Export/Import `.json` ve hře od v0.21+).
 
 ## Požadavky (Windows)
 
 - **Windows 10 / 11 (x64)**
 - **WebView2 Runtime** (součást Windows 11, případně Microsoft Evergreen WebView2)
-- **Google Chrome** nebo **Microsoft Edge** (případně vlastní cesta k prohlížeči v Nastavení)
-- Pro sestavení ze zdrojových kódů:
-  - **Node.js 20+** a **npm**
-  - **Rust** (`rustc`, `cargo`, toolchain `x86_64-pc-windows-msvc`)
-  - **Visual Studio Build Tools / Visual Studio C++** (MSVC linker + Windows SDK)
-- Pro režim **Dev build** hry Tideland: lokální klon repozitáře `Tideland` a nainstalovaný Node.js/npm.
+- **Google Chrome** nebo **Microsoft Edge** (případně vlastní `.exe` v Nastavení)
+- **Git** a **Node.js 20+** (pro lokální buildy větví nebo dev repozitáře)
+- Pro sestavení launcheru ze zdrojových kódů: Node.js, Rust (`x86_64-pc-windows-msvc`), MSVC Build Tools a Windows SDK.
 
 ## Vývoj a sestavení ze zdrojových kódů
 
 ```powershell
-# Instalace JS závislostí
 npm.cmd install
-
-# Kontrola TypeScriptu a build frontendu
 npx tsc --noEmit
 npm.cmd run build
-
-# Spuštění jednotkových testů Rust backendu
 cargo test --manifest-path src-tauri/Cargo.toml
-
-# Vývojové spuštění launcheru (Tauri dev)
-npx tauri dev
-
-# Produkční instalátor (.exe / NSIS / MSI)
 npx tauri build
 ```
 
 Výstupní instalátory po `npx tauri build` najdeš v `src-tauri/target/release/bundle/`.
 
-## Funkce v Etapě 1 (v0.1.1)
+## Známá omezení
 
-- **Hlavní obrazovka:** přehled aktivního kanálu (Dev build vs. nainstalované verze), kontrola commitu a data buildu, náhled pozadí `coast.webp` (pokud ho aktivní build obsahuje), bezpečně renderovaný přehled **Novinky** z `CHANGELOG.md` nebo release notes.
-- **Knihovna verzí:**
-  - import lokálního `.zip` buildu (s ochranou proti *zip-slip*, limitem velikosti/počtu souborů a ověřením `index.html`),
-  - přehled verzí z **GitHub Releases** (`rsvora-bit/Tideland`) se stahováním `.zip` assetů s průběhem a srozumitelným stavem u releasů bez `dist.zip`,
-  - aktivace a bezpečné mazání (chráněné proti smazání verze běžící na serveru).
-- **Savy & Zálohy:**
-  - správa `.json` záloh v `%LOCALAPPDATA%\TidelandLauncher\save-backups\`,
-  - bezpečné načtení metadat savu (`seed`, `version`, `worldRevision`, datum uložení),
-  - pomocník pro rychlý export savu z veřejné verze v0.20 z konzole prohlížeče (`localStorage`), bez nebezpečného sahání na zamčenou LevelDB databázi Chromu.
-- **Nastavení:**
-  - konfigurace portu (výchozí `4173`, bez tichého přepínání na jiný port kvůli vazbě `localStorage` na port),
-  - volba prohlížeče (`Auto`, `Chrome`, `Edge`, `Vlastní .exe`),
-  - režim profilu (**Systémový Chrome** sdílející savy pro daný port vs. **Oddělený profil** v `%LOCALAPPDATA%\TidelandLauncher\browser-profiles\isolated`),
-  - testovací přepínač `--disable-frame-rate-limit` pro GPU benchmarky,
-  - výběr složky dev repozitáře `Tideland` + spuštění `npm.cmd run build` se živými logy a možností zrušení,
-  - automatické ukončení HTTP serveru při zavření launcheru.
-- **Spodní Action Dock & Logy:** trvale dostupné ovládání spuštění hry (`HRÁT` / `SESTAVIT` / `ZASTAVIT SERVER`), přepínač profilu/portu a vysouvací panel logů (`LogDrawer`).
-
-## Známá omezení v0.1.0
-
-- **macOS (Etapa 2):** launcher je v Etapě 1 implementován pouze pro Windows; macOS větev v `platform.rs` je připravená jako rozhraní a vrací informaci o plánované Etapě 2.
-- **GitHub Releases bez `dist.zip`:** pokud konkrétní release v `rsvora-bit/Tideland` nemá přiložený binární `.zip` balík (obsahuje pouze zdrojové kódy), zobrazí se stav *„Zatím bez připraveného dist.zip balíku“* a build je potřeba buď sestavit přes Dev režim, nebo naimportovat lokální `.zip`.
-- **Nepodepsaná binárka:** lokálně sestavené `.exe` a instalátor nemají komerční podpis kódu (*Code Signing*), Windows SmartScreen může při prvním spuštění zobrazit upozornění.
-- **Flag `--disable-frame-rate-limit`:** pokud už na pozadí běží jiná instance Chromu bez odděleného profilu, Chrome může tento přepínač při otevření nového okna ignorovat. Pro spolehlivý neomezený FPS benchmark použij **Oddělený profil** nebo nejprve zavři všechna okna Chromu.
+- **macOS (Etapa 2):** rozhraní v `platform.rs` je připraveno, vlastní macOS build a `.dmg` jsou plánovány v Etapě 2 ([docs/ROADMAP.md](docs/ROADMAP.md)).
+- **Nepodepsaná binárka:** lokálně sestavené `.exe` a instalátory nemají komerční podpis kódu (*Code Signing*).
+- **Benchmark flagy Chromu:** pokud už běží jiná instance Chromu bez odděleného profilu, Chrome může přepínače `--disable-frame-rate-limit` / `--disable-gpu-vsync` / `--window-size` ignorovat.
