@@ -1,6 +1,6 @@
 [package]
 name = "tideland-launcher"
-version = "0.2.0"
+version = "0.2.1"
 description = "Desktopovy launcher a testovaci nastroj pro hru Tideland"
 authors = ["Roman Svora"]
 edition = "2021"

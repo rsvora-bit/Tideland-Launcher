@@ -1,4 +1,4 @@
-# Tideland Launcher v0.2.0
+# Tideland Launcher v0.2.1
 
 Desktopový launcher a testovací nástroj pro hru **Tideland** (`rsvora-bit/Tideland`) postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
 
@@ -12,7 +12,10 @@ WebGL2 hry náročné na GPU (kompilace shaderů, Pointer Lock, vysoké FPS pro 
 2. Spouští rychlý paralelní HTTP server (`axum` + `tokio`) výhradně na `127.0.0.1:<port>` s `ETag` / `If-None-Match` (`304`) revalidací assetů, aby při přepínání verzí nikdy nezůstávaly staré `.glb` / `.webp` modely v cache prohlížeče.
 3. Otevírá hru v systémovém **Google Chrome** (nebo **Microsoft Edge**) v bezrámečkovém režimu `--app=http://127.0.0.1:<port>/`.
 
-## Funkce v0.2.0
+## Funkce v0.2.1
+
+- **Automatická ochrana portu & `Host` validace:** lokální server běží uvnitř procesu launcheru, při zavření vždy okamžitě uvolní port, přijímá pouze lokální `Host` hlavičku (`127.0.0.1:<port>` / `localhost:<port>`) a míchá ID aktivní verze do `ETag`.
+- **Odolné git a síťové operace:** skryté spouštění příkazů bez interaktivní výzvy (`GIT_TERMINAL_PROMPT=0`), pevné timeouty i lossy UTF-8 čtení logů buildu.
 
 - **Multi-branch buildy v interní `git-cache/`:** stahování a čisté sestavení větví `main` i `dev/*` ve vlastní složce `%LOCALAPPDATA%\TidelandLauncher\git-cache\`, bez jakéhokoli zásahu do tvého pracovního repozitáře `Tideland`.
 - **Jednoklikové Aktualizovat & porovnání commitů:** porovnání sledovaných větví s nainstalovanými sloty, zobrazení nových commitů (`+N`), volitelný stav GitHub CI checků a tichá kontrola nových vydání `Tideland-Launcher`.
