@@ -2,28 +2,12 @@ name: Windows build
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, 'dev/**']
-    paths:
-      - '.github/workflows/windows-build.yml'
-      - 'src/**'
-      - 'src-tauri/**'
-      - 'public/**'
-      - 'package-lock.json'
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/windows-build.yml'
-      - 'src/**'
-      - 'src-tauri/**'
-      - 'public/**'
-      - 'package-lock.json'
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-build-${{ github.ref }}
+  group: windows-package-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

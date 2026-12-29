@@ -2,21 +2,13 @@ name: macOS build
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, 'dev/**']
-    paths:
-      - '.github/workflows/macos-build.yml'
-      - 'src/**'
-      - 'src-tauri/**'
-      - 'public/**'
-      - 'package-lock.json'
 
 permissions:
   contents: read
 
 concurrency:
-  # One group per commit, so a new push never cancels a build that is still queued.
-  group: macos-build-${{ github.sha }}
+  # Manual final package builds are kept independent by ref.
+  group: macos-package-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
