@@ -154,6 +154,9 @@ export function App() {
     try {
       const res = await launcherApi.checkUpdates(force);
       setUpdates(res);
+      if (!force && res.releasesError === null) {
+        try { window.localStorage.setItem('tideland-launcher:last-update-check', String(Date.now())); } catch { /* storage can be disabled */ }
+      }
       if (res.launcherUpdate?.updateAvailable) {
         setLauncherUpdate(res.launcherUpdate);
         setLauncherUpdateDismissed(false);
@@ -203,9 +206,21 @@ export function App() {
         let lastCheck = 0;
         try { lastCheck = Number(window.localStorage.getItem(key) ?? 0); } catch { /* storage can be disabled */ }
         if (!Number.isFinite(lastCheck) || Date.now() - lastCheck > 12 * 60 * 60 * 1000) {
-          void handleCheckUpdates(false).finally(() => {
-            try { window.localStorage.setItem(key, String(Date.now())); } catch { /* offline/private storage */ }
-          });
+          void handleCheckUpdates(false);
+        } else {
+          // Keep the game version picker populated without bypassing the launcher-update rate limit.
+          void launcherApi.fetchGithubReleases().then((releases) => {
+            setUpdates((previous) => ({
+              checkedAt: previous?.checkedAt ?? new Date().toISOString(),
+              gitAvailable: previous?.gitAvailable ?? false,
+              gitError: previous?.gitError ?? null,
+              remoteBranches: previous?.remoteBranches ?? [],
+              branchUpdates: previous?.branchUpdates ?? [],
+              releases,
+              releasesError: null,
+              launcherUpdate: previous?.launcherUpdate ?? null,
+            }));
+          }).catch(() => undefined);
         }
       }
     });
