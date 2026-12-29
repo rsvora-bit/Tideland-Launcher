@@ -167,6 +167,10 @@ npm run tauri:build:mac
 
 Windows i macOS mají společnou verzi. Určují ji `package.json`, `src-tauri/Cargo.toml` a `src-tauri/tauri.conf.json`, všechny tři musí být stejné.
 
+### Kontroly v GitHub Actions
+
+Pull request spouští rychlé kontroly na Windows x64 a macOS Intel. Používají cache Node.js a Rustu a ověřují TypeScript, Node testy, frontend a Rust testy se zakázanými warningy. Plné Windows instalátory a univerzální macOS DMG se sestavují ručně přes `workflow_dispatch` až při finálním ověření. macOS balíček navíc projde zátěžovým testem portů a smoke testem na Intel i Apple Silicon. Tím se při každém commitu nespouštějí dva stejné Windows instalátory.
+
 ## Známá omezení
 
 - **Podpis:** instalátory pro Windows nejsou podepsané, aplikace pro macOS má jen ad-hoc podpis bez notarizace.
