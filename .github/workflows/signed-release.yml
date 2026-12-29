@@ -68,8 +68,9 @@ jobs:
           $nsis = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           Move-Item $nsis.FullName "release-assets/Tideland.Launcher_${version}_x64-setup.exe"
           Move-Item "$($nsis.FullName).sig" "release-assets/Tideland.Launcher_${version}_x64-setup.exe.sig"
-          Copy-Item src-tauri/target/release/bundle/msi/*.msi release-assets/
-          Copy-Item src-tauri/target/release/bundle/msi/*.msi.sig release-assets/
+          $msi = Get-ChildItem src-tauri/target/release/bundle/msi/*.msi | Select-Object -First 1
+          Copy-Item $msi.FullName "release-assets/$($msi.Name.Replace(' ', '.'))"
+          Copy-Item "$($msi.FullName).sig" "release-assets/$($msi.Name.Replace(' ', '.')).sig"
       - uses: actions/upload-artifact@v4
         with:
           name: signed-windows
@@ -103,13 +104,15 @@ jobs:
           app="src-tauri/target/universal-apple-darwin/release/bundle/macos/Tideland Launcher.app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "${TAG#v}"
           exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$exe"
+          lipo "$app/Contents/MacOS/$exe" -verify_arch arm64 x86_64
           mkdir release-assets
           cp "$app/../Tideland Launcher.app.tar.gz" release-assets/Tideland.Launcher.app.tar.gz
           cp "$app/../Tideland Launcher.app.tar.gz.sig" release-assets/Tideland.Launcher.app.tar.gz.sig
-          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg release-assets/
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg "release-assets/Tideland.Launcher_${TAG#v}_universal.dmg"
         env:
           TAG: ${{ inputs.tag }}
+      - name: Smoke test the signed build
+        run: bash scripts/macos-smoke-test.sh release-assets/*.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: signed-macos
@@ -139,6 +142,7 @@ jobs:
           printf '%s' "$RELEASE_NOTES" > release-assets/release-notes.md
           node scripts/make-updater-manifest.mjs release-assets "$TAG" rsvora-bit/Tideland-Launcher release-assets/latest.json release-assets/release-notes.md
           rm release-assets/updater.pub release-assets/release-notes.md
+          (cd release-assets && for file in *.exe *.msi *.dmg; do sha256sum "$file" > "$file.sha256"; done && sha256sum --check ./*.sha256)
         env:
           TAG: ${{ inputs.tag }}
           RELEASE_NOTES: ${{ inputs.release_notes }}

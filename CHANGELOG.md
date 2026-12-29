@@ -1,7 +1,8 @@
 # Changelog
 
-## v0.6.0 — připravováno
+## v0.6.0
 
+- První vydání pro macOS: univerzální DMG pro Apple Silicon i Intel, macOS 11 a novější.
 - Stabilní vydání na domovské obrazovce zobrazí přímé stažení, pokud Tideland release obsahuje ZIP asset.
 - Aktualizace nepřipnuté vývojové instalace používá stejný slot pouze při stejné revizi nebo při zapnuté volbě ponechat nejnovější build větve. Zachovává ID a uživatelská metadata a obnoví zobrazenou verzi i datum commitu.
 - Při zapnuté volbě ponechat nejnovější build větve se po úspěšné aktualizaci uklidí starší nepřipnuté buildy. Připnuté, běžící a aktuálně vybrané instalace zůstanou zachované. Před prvním úklidem launcher ukáže seznam a velikost buildů a počká na potvrzení. Do té doby starší buildy nemaže a novou verzi instaluje vedle nich.
