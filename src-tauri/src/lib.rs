@@ -46,7 +46,8 @@ use tauri::{
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex as AsyncMutex;
 use versions::{
-    build_storage_usage_stats, check_free_disk_space_for_build, cleanup_unpinned_versions,
+    build_storage_usage_stats, check_free_disk_space_for_build,
+    cleanup_obsolete_branch_versions, cleanup_unpinned_versions,
     compute_detailed_storage_sizes, create_baseline_manifest, delete_installed_version,
     download_github_release_asset, fetch_github_releases, import_zip_build,
     list_installed_versions, record_version_play_start, record_version_playtime,
@@ -676,6 +677,7 @@ async fn check_updates_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     force: bool,
+    check_launcher_update: bool,
 ) -> Result<UpdateCheckResult, AppError> {
     let cfg = read_config_clone(&state)?;
     let versions_dir = state.versions_dir();
@@ -689,6 +691,7 @@ async fn check_updates_cmd(
         &installed,
         &state.update_caches,
         force,
+        check_launcher_update,
     )
     .await;
 
@@ -909,15 +912,52 @@ async fn stop_server(
     state: State<'_, AppState>,
 ) -> Result<ServerStatus, AppError> {
     flush_active_play_session(&state, Some(&app));
-    let mut srv_guard = state.server.lock().await;
-    if let Some(handle) = srv_guard.take() {
-        let port = handle.port;
-        handle.stop().await;
-        state.append_log(
-            Some(&app),
-            "info",
-            &format!("Server na portu {port} byl zastaven a port uvolněn."),
-        );
+    {
+        let mut srv_guard = state.server.lock().await;
+        if let Some(handle) = srv_guard.take() {
+            let port = handle.port;
+            handle.stop().await;
+            state.append_log(
+                Some(&app),
+                "info",
+                &format!("Server na portu {port} byl zastaven a port uvolněn."),
+            );
+        }
+    }
+    let cfg = read_config_clone(&state)?;
+    if cfg.keep_only_latest_per_branch {
+        let versions_dir = state.versions_dir();
+        let preserve_ids: Vec<String> = cfg
+            .active_source
+            .strip_prefix("version:")
+            .map(str::to_string)
+            .into_iter()
+            .collect();
+        match tokio::task::spawn_blocking(move || {
+            cleanup_obsolete_branch_versions(&versions_dir, true, &preserve_ids, None)
+        })
+        .await
+        {
+            Ok(Ok(removed)) if !removed.is_empty() => state.append_log(
+                Some(&app),
+                "info",
+                &format!(
+                    "Po zastavení hry odstraněno {} starších nepřipnutých instalací sledovaných větví.",
+                    removed.len()
+                ),
+            ),
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => state.append_log(
+                Some(&app),
+                "warn",
+                &format!("Úklid starších instalací se nezdařil: {}", err.message),
+            ),
+            Err(err) => state.append_log(
+                Some(&app),
+                "warn",
+                &format!("Úklid starších instalací se nezdařil: {err}"),
+            ),
+        }
     }
     Ok(ServerStatus {
         running: false,
@@ -1422,6 +1462,8 @@ async fn reinstall_version_cmd(
                     None,
                     None,
                     None,
+                    None,
+                    None,
                     temp_ver.checksum_status,
                 );
                 let _ = delete_installed_version(&versions_dir2, &temp_id, None);
@@ -1452,6 +1494,8 @@ async fn reinstall_version_cmd(
                     &id,
                     &source_dist,
                     true,
+                    None,
+                    None,
                     None,
                     None,
                     None,

@@ -42,67 +42,54 @@ fn write_synced_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
         .map_err(|err| AppError::io("Nepodařilo se uložit transakční soubor aktualizace.", err))
 }
 
-fn recover_interrupted_version_replacements(versions_root: &Path) -> Result<(), AppError> {
-    if !versions_root.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(versions_root)
-        .map_err(|err| AppError::io("Nepodařilo se obnovit knihovnu verzí.", err))?
-    {
-        let entry = entry.map_err(|err| AppError::io("Nepodařilo se načíst složku verze.", err))?;
-        let version_dir = entry.path();
-        if !version_dir.is_dir() {
-            continue;
-        }
-        let in_progress = version_dir.join(REPLACE_IN_PROGRESS);
-        let committed = version_dir.join(REPLACE_COMMITTED);
-        let old_dist = version_dir.join(REPLACE_OLD_DIST);
-        let target_dist = version_dir.join("dist");
-        if in_progress.is_file() {
-            if committed.is_file() {
-                if old_dist.exists() {
-                    fs::remove_dir_all(&old_dist).map_err(|err| {
-                        AppError::io("Nepodařilo se uklidit starou distribuci po aktualizaci.", err)
-                    })?;
-                }
-            } else if old_dist.exists() {
-                if target_dist.exists() {
-                    fs::remove_dir_all(&target_dist).map_err(|err| {
-                        AppError::io("Nepodařilo se vrátit původní distribuci.", err)
-                    })?;
-                }
-                fs::rename(&old_dist, &target_dist).map_err(|err| {
-                    AppError::io("Nepodařilo se obnovit původní distribuci.", err)
+fn recover_interrupted_version_directory(version_dir: &Path) -> Result<(), AppError> {
+    let in_progress = version_dir.join(REPLACE_IN_PROGRESS);
+    let committed = version_dir.join(REPLACE_COMMITTED);
+    let old_dist = version_dir.join(REPLACE_OLD_DIST);
+    let target_dist = version_dir.join("dist");
+    if in_progress.is_file() {
+        if committed.is_file() {
+            if old_dist.exists() {
+                fs::remove_dir_all(&old_dist).map_err(|err| {
+                    AppError::io("Nepodařilo se uklidit starou distribuci po aktualizaci.", err)
                 })?;
-                let meta_backup = version_dir.join(REPLACE_META_BACKUP);
-                if meta_backup.is_file() {
-                    fs::copy(&meta_backup, version_dir.join("meta.json")).map_err(|err| {
-                        AppError::io("Nepodařilo se obnovit metadata původní verze.", err)
-                    })?;
-                }
-                let manifest_backup = version_dir.join(REPLACE_MANIFEST_BACKUP);
-                if manifest_backup.is_file() {
-                    fs::copy(&manifest_backup, version_dir.join("manifest.json")).map_err(|err| {
-                        AppError::io("Nepodařilo se obnovit manifest původní verze.", err)
-                    })?;
-                } else if version_dir.join(REPLACE_NO_MANIFEST).is_file() {
-                    let _ = fs::remove_file(version_dir.join("manifest.json"));
-                }
+            }
+        } else if old_dist.exists() {
+            if target_dist.exists() {
+                fs::remove_dir_all(&target_dist).map_err(|err| {
+                    AppError::io("Nepodařilo se vrátit původní distribuci.", err)
+                })?;
+            }
+            fs::rename(&old_dist, &target_dist)
+                .map_err(|err| AppError::io("Nepodařilo se obnovit původní distribuci.", err))?;
+            let meta_backup = version_dir.join(REPLACE_META_BACKUP);
+            if meta_backup.is_file() {
+                fs::copy(&meta_backup, version_dir.join("meta.json")).map_err(|err| {
+                    AppError::io("Nepodařilo se obnovit metadata původní verze.", err)
+                })?;
+            }
+            let manifest_backup = version_dir.join(REPLACE_MANIFEST_BACKUP);
+            if manifest_backup.is_file() {
+                fs::copy(&manifest_backup, version_dir.join("manifest.json")).map_err(|err| {
+                    AppError::io("Nepodařilo se obnovit manifest původní verze.", err)
+                })?;
+            } else if version_dir.join(REPLACE_NO_MANIFEST).is_file() {
+                let _ = fs::remove_file(version_dir.join("manifest.json"));
             }
         }
-        for marker in [
-            REPLACE_IN_PROGRESS,
-            REPLACE_COMMITTED,
-            REPLACE_META_BACKUP,
-            REPLACE_MANIFEST_BACKUP,
-            REPLACE_NO_MANIFEST,
-        ] {
-            let _ = fs::remove_file(version_dir.join(marker));
-        }
-        let temp_dist = version_dir.join(REPLACE_TEMP_DIST);
-        if temp_dist.exists() {
-            let _ = fs::remove_dir_all(temp_dist);
-        }
+    }
+    for marker in [
+        REPLACE_IN_PROGRESS,
+        REPLACE_COMMITTED,
+        REPLACE_META_BACKUP,
+        REPLACE_MANIFEST_BACKUP,
+        REPLACE_NO_MANIFEST,
+    ] {
+        let _ = fs::remove_file(version_dir.join(marker));
+    }
+    let temp_dist = version_dir.join(REPLACE_TEMP_DIST);
+    if temp_dist.exists() {
+        let _ = fs::remove_dir_all(temp_dist);
     }
     Ok(())
 }
@@ -474,7 +461,12 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
             "Version replacement lock is poisoned",
         )
     })?;
-    recover_interrupted_version_replacements(versions_root)?;
+    list_installed_versions_unlocked(versions_root)
+}
+
+fn list_installed_versions_unlocked(
+    versions_root: &Path,
+) -> Result<Vec<InstalledVersion>, AppError> {
     if !versions_root.exists() {
         return Ok(Vec::new());
     }
@@ -496,6 +488,15 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
             continue;
         };
         if dir_name.starts_with('.') || !is_safe_identifier(dir_name) {
+            continue;
+        }
+
+        if let Err(err) = recover_interrupted_version_directory(&dir_path) {
+            eprintln!(
+                "WARN: skipping version folder {} after recovery failed: {}",
+                dir_path.display(),
+                err.message
+            );
             continue;
         }
 
@@ -543,6 +544,51 @@ pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVers
 
     list.sort_by(|a, b| b.installed_at.cmp(&a.installed_at));
     Ok(list)
+}
+
+/// Enforce the user's keep-latest policy after a successful branch build or server stop.
+/// Pinned versions and the active server's version are always retained.
+pub fn cleanup_obsolete_branch_versions(
+    versions_root: &Path,
+    keep_only_latest_per_branch: bool,
+    preserve_ids: &[String],
+    active_server_root: Option<&Path>,
+) -> Result<Vec<String>, AppError> {
+    if !keep_only_latest_per_branch {
+        return Ok(Vec::new());
+    }
+    let _replace_guard = VERSION_REPLACE_LOCK.lock().map_err(|_| {
+        AppError::new(
+            "LOCK_ERROR",
+            "Knihovna verzí je dočasně nedostupná.",
+            "Version cleanup lock is poisoned",
+        )
+    })?;
+    let installed = list_installed_versions_unlocked(versions_root)?;
+    let active_root = active_server_root.and_then(|path| fs::canonicalize(path).ok());
+    let mut newest_kept_by_branch = std::collections::HashSet::new();
+    let mut deleted = Vec::new();
+
+    for version in installed {
+        if version.source != VersionSource::Branch || version.pinned {
+            continue;
+        }
+        let Some(branch) = version.branch.as_deref() else {
+            continue;
+        };
+        let active = active_root.as_ref().is_some_and(|active| {
+            fs::canonicalize(&version.dist_path).ok().as_ref() == Some(active)
+        });
+        if active || preserve_ids.iter().any(|id| id == &version.id) {
+            continue;
+        }
+        if newest_kept_by_branch.insert(branch.to_string()) {
+            continue;
+        }
+        delete_installed_version(versions_root, &version.id, active_server_root)?;
+        deleted.push(version.id);
+    }
+    Ok(deleted)
 }
 
 #[derive(Debug, Clone)]
@@ -1052,7 +1098,8 @@ pub fn create_baseline_manifest(
 pub fn find_replaceable_branch_slot(
     versions_root: &Path,
     branch: &str,
-    _commit_sha: &str,
+    commit_sha: &str,
+    replace_any_commit: bool,
     active_server_root: Option<&Path>,
 ) -> Option<InstalledVersion> {
     let installed = list_installed_versions(versions_root).ok()?;
@@ -1061,6 +1108,10 @@ pub fn find_replaceable_branch_slot(
         !v.pinned
             && v.source == VersionSource::Branch
             && v.branch.as_deref() == Some(branch)
+            && (replace_any_commit
+                || v.commit_sha
+                    .as_deref()
+                    .is_some_and(|installed_sha| installed_sha.eq_ignore_ascii_case(commit_sha)))
             && match &canon_server {
                 Some(srv) => fs::canonicalize(&v.dist_path).ok().as_ref() != Some(srv),
                 None => true,
@@ -1073,8 +1124,10 @@ pub fn replace_version_dist_preserving_meta(
     id: &str,
     source_dist: &Path,
     move_source: bool,
+    new_version: Option<String>,
     new_commit_sha: Option<String>,
     new_commit_message: Option<String>,
+    new_commit_date: Option<String>,
     new_changelog_snapshot: Option<String>,
     new_checksum_status: Option<String>,
 ) -> Result<InstalledVersion, AppError> {
@@ -1091,8 +1144,8 @@ pub fn replace_version_dist_preserving_meta(
             id.to_string(),
         ));
     }
-    recover_interrupted_version_replacements(versions_root)?;
     let version_dir = versions_root.join(id);
+    recover_interrupted_version_directory(&version_dir)?;
     let meta_path = version_dir.join("meta.json");
     if !meta_path.is_file() {
         return Err(AppError::not_found(
@@ -1149,20 +1202,20 @@ pub fn replace_version_dist_preserving_meta(
     if target_dist.exists() {
         fs::rename(&target_dist, &old_dist)
             .map_err(|err| {
-                let _ = recover_interrupted_version_replacements(versions_root);
+                let _ = recover_interrupted_version_directory(&version_dir);
                 AppError::io("Nepodařilo se připravit výměnu složky dist/.", err)
             })?;
     }
 
     if let Err(err) = fs::rename(&tmp_dist, &target_dist) {
-        let _ = recover_interrupted_version_replacements(versions_root);
+        let _ = recover_interrupted_version_directory(&version_dir);
         return Err(AppError::io("Nepodařilo se aktivovat nový dist/.", err));
     }
 
     let (file_count, _) = match generate_and_write_manifest(&version_dir) {
         Ok(res) => res,
         Err(err) => {
-            let _ = recover_interrupted_version_replacements(versions_root);
+            let _ = recover_interrupted_version_directory(&version_dir);
             return Err(err);
         }
     };
@@ -1171,11 +1224,17 @@ pub fn replace_version_dist_preserving_meta(
     meta.installed_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     meta.file_count = Some(file_count);
     meta.sha256 = None;
+    if let Some(version) = new_version {
+        meta.version = version;
+    }
     if new_commit_sha.is_some() {
         meta.commit_sha = new_commit_sha;
     }
     if new_commit_message.is_some() {
         meta.commit_message = new_commit_message;
+    }
+    if new_commit_date.is_some() {
+        meta.commit_date = new_commit_date;
     }
     if new_changelog_snapshot.is_some() {
         meta.changelog_snapshot = new_changelog_snapshot;
@@ -1185,15 +1244,15 @@ pub fn replace_version_dist_preserving_meta(
     }
 
     if let Err(err) = write_version_meta_atomic(&version_dir, &meta) {
-        let _ = recover_interrupted_version_replacements(versions_root);
+        let _ = recover_interrupted_version_directory(&version_dir);
         return Err(err);
     }
 
     if let Err(err) = write_synced_file(&committed, b"committed") {
-        let _ = recover_interrupted_version_replacements(versions_root);
+        let _ = recover_interrupted_version_directory(&version_dir);
         return Err(err);
     }
-    recover_interrupted_version_replacements(versions_root)?;
+    recover_interrupted_version_directory(&version_dir)?;
 
     Ok(InstalledVersion {
         id: meta.id,
@@ -2902,8 +2961,25 @@ mod tests {
         .expect("update meta");
         record_version_play_start(&versions_root, &installed.id).expect("play");
 
-        // A managed slot belongs to the branch, so a newer commit reuses its stable ID.
-        let found = find_replaceable_branch_slot(&versions_root, "main", "def7654321", None);
+        // A newer commit reuses the stable ID only when keep-latest is enabled.
+        let same_commit = find_replaceable_branch_slot(
+            &versions_root,
+            "main",
+            "abc1234567",
+            false,
+            None,
+        );
+        assert_eq!(same_commit.as_ref().map(|version| version.id.as_str()), Some(installed.id.as_str()));
+        assert!(find_replaceable_branch_slot(
+            &versions_root,
+            "main",
+            "def7654321",
+            true,
+            Some(Path::new(&installed.dist_path)),
+        )
+        .is_none());
+        assert!(find_replaceable_branch_slot(&versions_root, "main", "def7654321", false, None).is_none());
+        let found = find_replaceable_branch_slot(&versions_root, "main", "def7654321", true, None);
         assert_eq!(found.as_ref().map(|version| version.id.as_str()), Some(installed.id.as_str()));
 
         fs::write(src_dist.join("index.html"), "<html>v2</html>").expect("write v2");
@@ -2912,8 +2988,10 @@ mod tests {
             &installed.id,
             &src_dist,
             false,
+            Some("0.20.0".to_string()),
             Some("def7654321".to_string()),
             None,
+            Some("2026-12-29 12:34".to_string()),
             None,
             Some("manifest".to_string()),
         )
@@ -2922,9 +3000,136 @@ mod tests {
         assert_eq!(replaced.custom_label.as_deref(), Some("Moje poznamka"));
         assert_eq!(replaced.play_count, 1);
         assert_eq!(replaced.commit_sha.as_deref(), Some("def7654321"));
+        assert_eq!(replaced.version, "0.20.0");
+        assert_eq!(replaced.commit_date.as_deref(), Some("2026-12-29 12:34"));
 
         set_version_pinned(&versions_root, &installed.id, true).expect("pin");
-        assert!(find_replaceable_branch_slot(&versions_root, "main", "abc1234567", None).is_none());
+        assert!(find_replaceable_branch_slot(&versions_root, "main", "abc1234567", true, None).is_none());
+    }
+
+    #[test]
+    fn branch_cleanup_keeps_pinned_and_running_versions_then_removes_inactive_duplicate() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let source = dir.path().join("source");
+        fs::create_dir_all(&source).expect("mkdir source");
+        fs::write(source.join("index.html"), "branch build").expect("write source");
+
+        let make_branch = |id: &str, sha: &str| {
+            install_dist_dir_as_version(
+                &source,
+                &versions_root,
+                id,
+                VersionInstallOptions {
+                    display_name: Some(id.to_string()),
+                    version_label: Some("0.6.0".to_string()),
+                    source: VersionSource::Branch,
+                    release_tag: None,
+                    asset_name: None,
+                    branch: Some("main".to_string()),
+                    commit_sha: Some(sha.to_string()),
+                    commit_message: None,
+                    commit_date: None,
+                    pinned: false,
+                    release_notes: None,
+                    changelog_snapshot: None,
+                    sha256: None,
+                    checksum_status: None,
+                },
+            )
+            .expect("install branch")
+        };
+        let old = make_branch("main-old", "oldsha123456");
+        let newest = make_branch("main-new", "newsha123456");
+        let pinned = make_branch("main-pinned", "pinsha123456");
+        for (version, installed_at) in [
+            (&old, "2026-01-01 00:00:00"),
+            (&newest, "2026-12-29 00:00:00"),
+            (&pinned, "2025-01-01 00:00:00"),
+        ] {
+            let meta_path = versions_root.join(&version.id).join("meta.json");
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&meta_path).expect("read meta")).expect("parse meta");
+            value["installedAt"] = serde_json::Value::String(installed_at.to_string());
+            fs::write(&meta_path, serde_json::to_vec_pretty(&value).expect("serialize meta"))
+                .expect("write meta");
+        }
+        set_version_pinned(&versions_root, &pinned.id, true).expect("pin old version");
+
+        let removed_when_disabled =
+            cleanup_obsolete_branch_versions(&versions_root, false, &[], None)
+                .expect("disabled keep-latest does not clean versions");
+        assert!(removed_when_disabled.is_empty());
+        assert_eq!(list_installed_versions(&versions_root).unwrap().len(), 3);
+
+        let user_kept_old = cleanup_obsolete_branch_versions(
+            &versions_root,
+            true,
+            std::slice::from_ref(&old.id),
+            None,
+        )
+        .expect("keep user-selected build");
+        assert!(user_kept_old.is_empty());
+
+        let active_root = PathBuf::from(&old.dist_path);
+        let removed_while_running = cleanup_obsolete_branch_versions(
+            &versions_root,
+            true,
+            &[],
+            Some(&active_root),
+        )
+                .expect("cleanup with server running");
+        assert!(removed_while_running.is_empty());
+        assert_eq!(list_installed_versions(&versions_root).unwrap().len(), 3);
+
+        let removed_after_stop = cleanup_obsolete_branch_versions(&versions_root, true, &[], None)
+                .expect("cleanup after stop");
+        assert_eq!(removed_after_stop, vec![old.id.clone()]);
+        let remaining = list_installed_versions(&versions_root).expect("remaining versions");
+        assert!(remaining.iter().any(|version| version.id == newest.id));
+        assert!(remaining.iter().any(|version| version.id == pinned.id && version.pinned));
+        assert!(!remaining.iter().any(|version| version.id == old.id));
+    }
+
+    #[test]
+    fn damaged_recovery_folder_does_not_hide_other_installed_versions() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let source = dir.path().join("source");
+        fs::create_dir_all(&source).expect("mkdir source");
+        fs::write(source.join("index.html"), "valid version").expect("write source");
+        let good = install_dist_dir_as_version(
+            &source,
+            &versions_root,
+            "good-version",
+            VersionInstallOptions {
+                display_name: Some("Good".to_string()),
+                version_label: Some("0.6.0".to_string()),
+                source: VersionSource::Branch,
+                release_tag: None,
+                asset_name: None,
+                branch: Some("main".to_string()),
+                commit_sha: Some("goodsha123456".to_string()),
+                commit_message: None,
+                commit_date: None,
+                pinned: false,
+                release_notes: None,
+                changelog_snapshot: None,
+                sha256: None,
+                checksum_status: None,
+            },
+        )
+        .expect("install good version");
+
+        let damaged = versions_root.join("damaged-version");
+        fs::create_dir_all(damaged.join("dist")).expect("mkdir damaged");
+        fs::write(damaged.join(".replace-in-progress"), b"replace").expect("journal");
+        fs::write(damaged.join(".replace-committed"), b"committed").expect("commit marker");
+        fs::write(damaged.join(".replace-old-dist"), b"not a directory").expect("bad backup");
+
+        let installed = list_installed_versions(&versions_root).expect("list remains available");
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].id, good.id);
     }
 
     #[test]

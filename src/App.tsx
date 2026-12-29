@@ -14,11 +14,18 @@ import { StorageView } from './components/StorageView';
 import { VersionsView } from './components/VersionsView';
 import { CURRENT_TERMS_VERSION } from './types';
 import { isMac } from './utils/platform';
+import {
+  CACHED_LAUNCHER_UPDATE_KEY,
+  LAST_LAUNCHER_CHECK_KEY,
+  readCachedLauncherUpdate,
+  shouldCheckLauncherUpdate,
+} from './utils/launcherUpdateCache';
 import type {
   BuildStatusEvent,
   DownloadProgressEvent,
   GithubReleaseInfo,
   InstalledVersion,
+  LauncherUpdateInfo,
   LauncherConfig,
   LauncherSnapshot,
   LogEntry,
@@ -149,16 +156,21 @@ export function App() {
     [refreshBackdrop]
   );
 
-  const handleCheckUpdates = useCallback(async (force: boolean) => {
+  const handleCheckUpdates = useCallback(async (force: boolean, checkLauncherUpdate = true) => {
     setCheckingUpdates(true);
     try {
-      const res = await launcherApi.checkUpdates(force);
+      const res = await launcherApi.checkUpdates(force, checkLauncherUpdate);
       setUpdates(res);
-      if (!force && res.releasesError === null) {
-        try { window.localStorage.setItem('tideland-launcher:last-update-check', String(Date.now())); } catch { /* storage can be disabled */ }
-      }
-      if (res.launcherUpdate?.updateAvailable) {
-        setLauncherUpdate(res.launcherUpdate);
+      if (res.launcherUpdateChecked) {
+        try {
+          window.localStorage.setItem(LAST_LAUNCHER_CHECK_KEY, String(Date.now()));
+          if (res.launcherUpdate?.updateAvailable) {
+            window.localStorage.setItem(CACHED_LAUNCHER_UPDATE_KEY, JSON.stringify(res.launcherUpdate));
+          } else {
+            window.localStorage.removeItem(CACHED_LAUNCHER_UPDATE_KEY);
+          }
+        } catch { /* storage can be disabled */ }
+        setLauncherUpdate(res.launcherUpdate?.updateAvailable ? res.launcherUpdate : null);
         setLauncherUpdateDismissed(false);
       }
       if (force) {
@@ -202,26 +214,16 @@ export function App() {
     void loadSnapshot({ silent: false }).then(() => {
       if (!initialUpdateCheckRanRef.current) {
         initialUpdateCheckRanRef.current = true;
-        const key = 'tideland-launcher:last-update-check';
-        let lastCheck = 0;
-        try { lastCheck = Number(window.localStorage.getItem(key) ?? 0); } catch { /* storage can be disabled */ }
-        if (!Number.isFinite(lastCheck) || Date.now() - lastCheck > 12 * 60 * 60 * 1000) {
-          void handleCheckUpdates(false);
-        } else {
-          // Keep the game version picker populated without bypassing the launcher-update rate limit.
-          void launcherApi.fetchGithubReleases().then((releases) => {
-            setUpdates((previous) => ({
-              checkedAt: previous?.checkedAt ?? new Date().toISOString(),
-              gitAvailable: previous?.gitAvailable ?? false,
-              gitError: previous?.gitError ?? null,
-              remoteBranches: previous?.remoteBranches ?? [],
-              branchUpdates: previous?.branchUpdates ?? [],
-              releases,
-              releasesError: null,
-              launcherUpdate: previous?.launcherUpdate ?? null,
-            }));
-          }).catch(() => undefined);
+        let lastLauncherCheck: string | null = null;
+        let cachedLauncherUpdate: LauncherUpdateInfo | null = null;
+        try {
+          lastLauncherCheck = window.localStorage.getItem(LAST_LAUNCHER_CHECK_KEY);
+          cachedLauncherUpdate = readCachedLauncherUpdate(window.localStorage.getItem(CACHED_LAUNCHER_UPDATE_KEY));
+        } catch { /* storage can be disabled */ }
+        if (cachedLauncherUpdate) {
+          setLauncherUpdate(cachedLauncherUpdate);
         }
+        void handleCheckUpdates(false, shouldCheckLauncherUpdate(lastLauncherCheck));
       }
     });
   }, [loadSnapshot, handleCheckUpdates]);

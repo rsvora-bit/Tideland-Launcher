@@ -118,6 +118,7 @@ pub struct UpdateCheckResult {
     pub releases: Vec<GithubReleaseInfo>,
     pub releases_error: Option<String>,
     pub launcher_update: Option<LauncherUpdateInfo>,
+    pub launcher_update_checked: bool,
 }
 
 #[derive(Default)]
@@ -529,6 +530,7 @@ pub async fn check_updates(
     installed: &[InstalledVersion],
     caches: &UpdateCaches,
     force: bool,
+    check_launcher_update: bool,
 ) -> UpdateCheckResult {
     let checked_at = chrono::Local::now().format("%H:%M:%S").to_string();
 
@@ -669,7 +671,11 @@ pub async fn check_updates(
     let (releases, releases_error) = fetch_releases_cached(installed, caches, force).await;
 
     // Silent check for Tideland-Launcher's own releases.
-    let launcher_update = fetch_launcher_update_cached(caches, force).await;
+    let (launcher_update, launcher_update_checked) = if check_launcher_update {
+        fetch_launcher_update_cached(caches, force).await
+    } else {
+        (None, false)
+    };
 
     UpdateCheckResult {
         checked_at,
@@ -680,6 +686,7 @@ pub async fn check_updates(
         releases,
         releases_error,
         launcher_update,
+        launcher_update_checked,
     }
 }
 
@@ -827,19 +834,21 @@ fn summarize_check_runs(runs: &[ApiCheckRun]) -> Option<CiCheckStatus> {
 async fn fetch_launcher_update_cached(
     caches: &UpdateCaches,
     force: bool,
-) -> Option<LauncherUpdateInfo> {
+) -> (Option<LauncherUpdateInfo>, bool) {
     if !force {
         let guard = caches.launcher_release.lock().await;
         if let Some((ts, cached)) = guard.as_ref() {
             if ts.elapsed() < LAUNCHER_UPDATE_TTL {
-                return cached.clone();
+                return (cached.clone(), true);
             }
         }
     }
 
-    let client = shared_http_client().ok()?;
+    let Ok(client) = shared_http_client() else {
+        return (None, false);
+    };
 
-    let info = match client
+    let (info, checked) = match client
         .get(LAUNCHER_RELEASES_URL)
         .timeout(Duration::from_secs(5))
         .header("Accept", "application/vnd.github+json")
@@ -847,36 +856,45 @@ async fn fetch_launcher_update_cached(
         .await
     {
         Ok(resp) if resp.status().is_success() => {
-            let releases = resp.json::<Vec<ApiLauncherRelease>>().await.unwrap_or_default();
-            newest_installable_release(releases, LAUNCHER_INSTALLER_SUFFIXES).and_then(|rel| {
-                let installer = rel.assets.iter().find(|asset| {
-                    is_launcher_asset_eligible(
-                        &asset.name,
-                        LAUNCHER_INSTALLER_SUFFIXES,
-                        cfg!(target_os = "windows"),
-                    )
-                })?;
-                if !installer.browser_download_url.starts_with(
-                    "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/",
-                ) {
-                    return None;
+            match resp.json::<Vec<ApiLauncherRelease>>().await {
+                Ok(releases) => {
+                    let info = newest_installable_release(releases, LAUNCHER_INSTALLER_SUFFIXES)
+                        .and_then(|rel| {
+                            let installer = rel.assets.iter().find(|asset| {
+                                is_launcher_asset_eligible(
+                                    &asset.name,
+                                    LAUNCHER_INSTALLER_SUFFIXES,
+                                    cfg!(target_os = "windows"),
+                                )
+                            })?;
+                            if !installer.browser_download_url.starts_with(
+                                "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/",
+                            ) {
+                                return None;
+                            }
+                            let update_available =
+                                is_newer_semver(&rel.tag_name, platform::LAUNCHER_VERSION);
+                            Some(LauncherUpdateInfo {
+                                latest_tag: rel.tag_name,
+                                html_url: rel.html_url,
+                                update_available,
+                                release_notes: rel.body.unwrap_or_default(),
+                                installer_url: installer.browser_download_url.clone(),
+                            })
+                        });
+                    (info, true)
                 }
-                let update_available = is_newer_semver(&rel.tag_name, platform::LAUNCHER_VERSION);
-                Some(LauncherUpdateInfo {
-                    latest_tag: rel.tag_name,
-                    html_url: rel.html_url,
-                    update_available,
-                    release_notes: rel.body.unwrap_or_default(),
-                    installer_url: installer.browser_download_url.clone(),
-                })
-            })
+                Err(_) => (None, false),
+            }
         }
-        _ => None,
+        _ => (None, false),
     };
 
-    let mut guard = caches.launcher_release.lock().await;
-    *guard = Some((Instant::now(), info.clone()));
-    info
+    if checked {
+        let mut guard = caches.launcher_release.lock().await;
+        *guard = Some((Instant::now(), info.clone()));
+    }
+    (info, checked)
 }
 
 pub fn is_newer_semver(candidate_tag: &str, current: &str) -> bool {
@@ -1065,7 +1083,7 @@ pub async fn start_branch_snapshot_build(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
-    let (est_ci, est_build, auto_activate, replace_same_commit) = ctx
+    let (est_ci, est_build, auto_activate, replace_same_commit, keep_only_latest) = ctx
         .config_mutex
         .lock()
         .map(|c| {
@@ -1073,10 +1091,11 @@ pub async fn start_branch_snapshot_build(
                 c.last_npm_ci_sec.unwrap_or(20),
                 c.last_npm_build_sec.unwrap_or(12),
                 c.auto_activate_updated_build,
-                c.replace_same_commit_slot || c.keep_only_latest_per_branch,
+                c.replace_same_commit_slot,
+                c.keep_only_latest_per_branch,
             )
         })
-        .unwrap_or((20, 12, true, true));
+        .unwrap_or((20, 12, true, true, true));
     let estimated_total_sec = 4 + est_ci.min(180) + est_build.min(180);
 
     emit_branch_step(
@@ -1110,6 +1129,7 @@ pub async fn start_branch_snapshot_build(
             force_npm_ci,
             replace_slot_id,
             replace_same_commit,
+            keep_only_latest,
         )
         .await;
 
@@ -1152,6 +1172,52 @@ pub async fn start_branch_snapshot_build(
                                 installed.id
                             ),
                         );
+                    }
+                }
+
+                if keep_only_latest {
+                    let cleanup_result = {
+                        let srv_guard = ctx.server_mutex.lock().await;
+                        let active_root = srv_guard.as_ref().map(|server| server.root_dir.clone());
+                        let versions_root = ctx.versions_root.clone();
+                        let selected_id = ctx
+                            .config_mutex
+                            .lock()
+                            .ok()
+                            .and_then(|cfg| cfg.active_source.strip_prefix("version:").map(str::to_string));
+                        let mut preserve_ids = vec![installed.id.clone()];
+                        if let Some(selected_id) = selected_id {
+                            if !preserve_ids.contains(&selected_id) {
+                                preserve_ids.push(selected_id);
+                            }
+                        }
+                        tokio::task::spawn_blocking(move || {
+                            crate::versions::cleanup_obsolete_branch_versions(
+                                &versions_root,
+                                keep_only_latest,
+                                &preserve_ids,
+                                active_root.as_deref(),
+                            )
+                        })
+                        .await
+                    };
+                    match cleanup_result {
+                        Ok(Ok(removed)) if !removed.is_empty() => log_sink(
+                            "info",
+                            &format!(
+                                "Odstraněno {} starších nepřipnutých instalací sledovaných větví.",
+                                removed.len()
+                            ),
+                        ),
+                        Ok(Ok(_)) => {}
+                        Ok(Err(err)) => log_sink(
+                            "warn",
+                            &format!("Úklid starších instalací se nezdařil: {}", err.message),
+                        ),
+                        Err(err) => log_sink(
+                            "warn",
+                            &format!("Úklid starších instalací se nezdařil: {err}"),
+                        ),
                     }
                 }
 
@@ -1527,6 +1593,7 @@ async fn execute_branch_build_pipeline(
     force_npm_ci: bool,
     replace_slot_id: Option<String>,
     replace_same_commit: bool,
+    keep_only_latest: bool,
 ) -> Result<(InstalledVersion, Option<u32>, u32), AppError> {
     let app_dir_owned = app_data_dir.to_path_buf();
     let branch_owned = branch.to_string();
@@ -1703,6 +1770,11 @@ async fn execute_branch_build_pipeline(
     let installed = tokio::task::spawn_blocking(move || {
         let dist_dir = worktree_dir.join("dist");
         let changelog_snapshot = read_bounded_changelog_snapshot(&worktree_dir);
+        let version_label = resolve_branch_version_label(
+            &branch_owned,
+            pkg_version.as_deref(),
+            changelog_snapshot.as_deref(),
+        );
 
         if let Some(target_id) = replace_slot_id {
             return crate::versions::replace_version_dist_preserving_meta(
@@ -1710,22 +1782,25 @@ async fn execute_branch_build_pipeline(
                 &target_id,
                 &dist_dir,
                 false,
+                Some(version_label),
                 Some(sha),
                 if commit_msg.is_empty() {
                     None
                 } else {
                     Some(commit_msg)
                 },
+                commit_date,
                 changelog_snapshot,
                 Some("manifest".to_string()),
             );
         }
 
-        if replace_same_commit {
+        if replace_same_commit || keep_only_latest {
             if let Some(existing) = crate::versions::find_replaceable_branch_slot(
                 &versions_owned,
                 &branch_owned,
                 &sha,
+                keep_only_latest,
                 active_server_root.as_deref(),
             ) {
                 return crate::versions::replace_version_dist_preserving_meta(
@@ -1733,12 +1808,14 @@ async fn execute_branch_build_pipeline(
                     &existing.id,
                     &dist_dir,
                     false,
+                    Some(version_label),
                     Some(sha),
                     if commit_msg.is_empty() {
                         None
                     } else {
                         Some(commit_msg)
                     },
+                    commit_date,
                     changelog_snapshot,
                     Some("manifest".to_string()),
                 );
@@ -1811,11 +1888,6 @@ pub fn resolve_branch_version_label(
         } else {
             format!("{} ({short_sha})", branch_owned)
         };
-        let version_label = resolve_branch_version_label(
-            &branch_owned,
-            pkg_version.as_deref(),
-            changelog_snapshot.as_deref(),
-        );
         let id_hint = format!("{}-{short_sha}", branch_owned.replace('/', "-"));
 
         install_dist_dir_as_version(

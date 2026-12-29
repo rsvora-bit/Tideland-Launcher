@@ -50,9 +50,9 @@ Pro běžné hraní launcher používá ZIP asset vydání hry. Aktuální veře
 
 ## Bezpečnost aktualizací
 
-Stažení hry ověřuje SHA-256 z GitHub Releases, pokud jej release poskytuje. ZIP se před instalací kontroluje proti nebezpečným cestám a limitům velikosti. Aktualizace stejné vývojové větve nahrazuje nepřipnutý spravovaný slot a zachovává jeho ID. Připnuté verze a samostatné instalace zůstávají nedotčené.
+Stažení hry ověřuje SHA-256 z GitHub Releases, pokud jej release poskytuje. ZIP se před instalací kontroluje proti nebezpečným cestám a limitům velikosti. Aktualizace stejné vývojové větve zachová ID spravovaného slotu a nastaví novou verzi i datum commitu. Připnuté verze se nepřepisují. Pokud je zapnuté **Ponechat jen nejnovější build větve**, po úspěšné aktualizaci a po zastavení hry se odstraní starší nepřipnuté buildy téže větve. Aktivní server a aktuálně vybraná verze zůstávají zachované. Když je tato volba vypnutá, starší buildy zůstávají v knihovně.
 
-Launcher kontroluje vydání odpovídající systému a architektuře a nabídne otevření konkrétního instalačního balíčku. Plně automatická instalace launcheru zůstává vypnutá do nastavení podpisů Tauri Updateru. Vyžaduje soukromý klíč uložený v GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY`, volitelně `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, a odpovídající veřejný klíč v konfiguraci. Soukromý klíč do repozitáře nepatří.
+Při každém spuštění se kontrolují aktualizace herních větví a vydání hry. Kontrola vydání samotného launcheru je omezena na jednu za 12 hodin, její oznámení zůstává uložené mezi spuštěními a ruční kontrola je vždy dostupná. Launcher nabídne instalátor odpovídající systému a architektuře. Plně automatická instalace launcheru zůstává vypnutá do nastavení podpisů Tauri Updateru. Vyžaduje soukromý klíč uložený v GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY`, volitelně `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, a odpovídající veřejný klíč v konfiguraci. Soukromý klíč do repozitáře nepatří.
 
 ## ZIP assety hry
 

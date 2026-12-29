@@ -3,11 +3,12 @@
 ## v0.6.0 — připravováno
 
 - Stabilní vydání na domovské obrazovce zobrazí přímé stažení, pokud Tideland release obsahuje ZIP asset.
-- Aktualizace nepřipnuté vývojové instalace na nový commit používá stejný slot a zachovává ID a uživatelská metadata.
+- Aktualizace nepřipnuté vývojové instalace používá stejný slot pouze při stejné revizi nebo při zapnuté volbě ponechat nejnovější build větve. Zachovává ID a uživatelská metadata a obnoví zobrazenou verzi i datum commitu.
+- Při zapnuté volbě ponechat nejnovější build větve se po úspěšné aktualizaci uklidí starší nepřipnuté buildy. Připnuté, běžící a aktuálně vybrané instalace zůstanou zachované.
 - Výměna distribuce je serializovaná a při chybě během aktivace obnoví předchozí soubory.
 - Slot Diff načítá náhledy bezpečně přes Rust při zachování přísné CSP.
 - Kontrola launcheru vybírá správný instalační asset pro Windows x64 nebo univerzální macOS.
-- Kontrola launcheru při spuštění je omezena na jednu kontrolu za 12 hodin. Ruční kontrola zůstává dostupná přes F5 a Knihovnu verzí.
+- Kontrola herních větví a vydání hry probíhá při každém spuštění. Kontrola vydání launcheru je omezena na jednu za 12 hodin a oznámení dostupné aktualizace se zachová mezi spuštěními. Ruční kontrola zůstává dostupná přes F5 a Knihovnu verzí.
 - Odstraněny duplicitní mounty průvodce prvním spuštěním.
 - CI obsahuje workflow pro Windows x64 a povoluje macOS build také na vývojových větvích.
 

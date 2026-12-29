@@ -35,7 +35,7 @@ jobs:
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: npm ci
       - run: npx tsc --noEmit
-      - run: node --experimental-strip-types --test src/utils/benchmarkCompare.test.mjs
+      - run: node --experimental-strip-types --test src/utils/benchmarkCompare.test.mjs src/utils/launcherUpdateCache.test.mjs
       - name: Build frontend
         run: npm run build
       - name: Rust tests without warnings

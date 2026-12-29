@@ -191,6 +191,7 @@ export interface UpdateCheckResult {
   releases: GithubReleaseInfo[];
   releasesError: string | null;
   launcherUpdate: LauncherUpdateInfo | null;
+  launcherUpdateChecked: boolean;
 }
 
 export interface CleanupSummary {

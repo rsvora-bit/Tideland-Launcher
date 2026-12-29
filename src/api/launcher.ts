@@ -65,8 +65,8 @@ export const launcherApi = {
   cancelBuild: () => invoke<void>('cancel_build'),
   listRemoteBranches: () =>
     invoke<RemoteBranchInfo[]>('list_remote_branches_cmd'),
-  checkUpdates: (force: boolean) =>
-    invoke<UpdateCheckResult>('check_updates_cmd', { force }),
+  checkUpdates: (force: boolean, checkLauncherUpdate = true) =>
+    invoke<UpdateCheckResult>('check_updates_cmd', { force, checkLauncherUpdate }),
   buildBranchSnapshot: (branch: string) =>
     invoke<void>('build_branch_snapshot_cmd', { branch }),
   buildTagSnapshot: (tag: string, releaseName: string, releaseNotes: string | null) =>
