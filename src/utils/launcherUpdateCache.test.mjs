@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readCachedLauncherUpdate, shouldCheckLauncherUpdate } from './launcherUpdateCache.ts';
+import { isNewerLauncherVersion, readCachedLauncherUpdate, shouldCheckLauncherUpdate } from './launcherUpdateCache.ts';
 
 test('launcher release check is due on first run and after twelve hours', () => {
   const now = 1_800_000_000_000;
@@ -25,4 +25,12 @@ test('cached launcher notice survives restart and only accepts the official inst
   assert.deepEqual(readCachedLauncherUpdate(JSON.stringify(update)), update);
   assert.equal(readCachedLauncherUpdate(JSON.stringify({ ...update, installerUrl: 'https://evil.example/x.exe' })), null);
   assert.equal(readCachedLauncherUpdate('{'), null);
+});
+
+test('stored launcher notice disappears once that version is installed', () => {
+  assert.equal(isNewerLauncherVersion('v0.7.0', '0.6.0'), true);
+  assert.equal(isNewerLauncherVersion('v0.10.0', '0.9.1'), true);
+  assert.equal(isNewerLauncherVersion('v0.7.0', '0.7.0'), false);
+  assert.equal(isNewerLauncherVersion('v0.7', '0.7.1'), false);
+  assert.equal(isNewerLauncherVersion('v0.7.0', undefined), false);
 });

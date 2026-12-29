@@ -17,6 +17,7 @@ import { isMac } from './utils/platform';
 import {
   CACHED_LAUNCHER_UPDATE_KEY,
   LAST_LAUNCHER_CHECK_KEY,
+  isNewerLauncherVersion,
   readCachedLauncherUpdate,
   shouldCheckLauncherUpdate,
 } from './utils/launcherUpdateCache';
@@ -75,7 +76,7 @@ export function App() {
   const [banner, setBanner] = useState<{ kind: 'error' | 'success' | 'warn'; text: string } | null>(
     null
   );
-  const [launcherUpdate, setLauncherUpdate] = useState<import('./types').LauncherUpdateInfo | null>(null);
+  const [storedLauncherUpdate, setLauncherUpdate] = useState<import('./types').LauncherUpdateInfo | null>(null);
   const [launcherUpdateDismissed, setLauncherUpdateDismissed] = useState(false);
   const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
 
@@ -114,6 +115,12 @@ export function App() {
       setBackdropUrl(null);
     }
   }, []);
+
+  const launcherUpdate =
+    storedLauncherUpdate &&
+    isNewerLauncherVersion(storedLauncherUpdate.latestTag, snapshot?.launcherVersion)
+      ? storedLauncherUpdate
+      : null;
 
   const loadSnapshot = useCallback(
     async (opts?: { silent?: boolean }) => {

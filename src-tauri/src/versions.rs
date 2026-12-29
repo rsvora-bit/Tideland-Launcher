@@ -579,10 +579,9 @@ pub fn cleanup_obsolete_branch_versions(
         let active = active_root.as_ref().is_some_and(|active| {
             fs::canonicalize(&version.dist_path).ok().as_ref() == Some(active)
         });
-        if active || preserve_ids.iter().any(|id| id == &version.id) {
-            continue;
-        }
-        if newest_kept_by_branch.insert(branch.to_string()) {
+        // Newest first: a preserved build also counts as the one kept for its branch.
+        let newest = newest_kept_by_branch.insert(branch.to_string());
+        if newest || active || preserve_ids.iter().any(|id| id == &version.id) {
             continue;
         }
         delete_installed_version(versions_root, &version.id, active_server_root)?;
@@ -1111,7 +1110,7 @@ pub fn find_replaceable_branch_slot(
             && (replace_any_commit
                 || v.commit_sha
                     .as_deref()
-                    .is_some_and(|installed_sha| installed_sha.eq_ignore_ascii_case(commit_sha)))
+                    .is_some_and(|installed_sha| crate::branches::same_commit_sha(installed_sha, commit_sha)))
             && match &canon_server {
                 Some(srv) => fs::canonicalize(&v.dist_path).ok().as_ref() != Some(srv),
                 None => true,
@@ -1227,8 +1226,12 @@ pub fn replace_version_dist_preserving_meta(
     if let Some(version) = new_version {
         meta.version = version;
     }
-    if new_commit_sha.is_some() {
-        meta.commit_sha = new_commit_sha;
+    if let Some(new_sha) = new_commit_sha {
+        let short = |sha: &str| format!("({})", sha.chars().take(7).collect::<String>());
+        if let Some(old_sha) = meta.commit_sha.as_deref() {
+            meta.name = meta.name.replace(&short(old_sha), &short(&new_sha));
+        }
+        meta.commit_sha = Some(new_sha);
     }
     if new_commit_message.is_some() {
         meta.commit_message = new_commit_message;
@@ -3005,6 +3008,68 @@ mod tests {
 
         set_version_pinned(&versions_root, &installed.id, true).expect("pin");
         assert!(find_replaceable_branch_slot(&versions_root, "main", "abc1234567", true, None).is_none());
+    }
+
+    #[test]
+    fn update_leaves_one_unpinned_build_per_branch_and_renames_it() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let source = dir.path().join("source");
+        fs::create_dir_all(&source).expect("mkdir source");
+        fs::write(source.join("index.html"), "build").expect("write source");
+        let install = |branch: &str, sha: &str| {
+            install_dist_dir_as_version(
+                &source,
+                &versions_root,
+                &format!("{branch}-{sha}"),
+                VersionInstallOptions {
+                    display_name: Some(format!("{branch} ({sha})")),
+                    version_label: Some("0.19.0".to_string()),
+                    source: VersionSource::Branch,
+                    release_tag: None,
+                    asset_name: None,
+                    branch: Some(branch.to_string()),
+                    commit_sha: Some(sha.to_string()),
+                    commit_message: None,
+                    commit_date: None,
+                    pinned: false,
+                    release_notes: None,
+                    changelog_snapshot: None,
+                    sha256: None,
+                    checksum_status: None,
+                },
+            )
+            .expect("install")
+        };
+        let duplicate = install("main", "aaaaaaa");
+        let current = install("main", "bbbbbbb");
+        let updated = replace_version_dist_preserving_meta(
+            &versions_root,
+            &current.id,
+            &source,
+            false,
+            Some("0.20.0".to_string()),
+            Some("ccccccc3dddddddd".to_string()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("update");
+        assert_eq!(updated.name, "main (ccccccc)");
+
+        // The freshly updated build is the one passed as preserved, as the real update does.
+        // Its timestamp may equal the duplicate's, so make the order explicit.
+        let meta_path = versions_root.join(&duplicate.id).join("meta.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(&meta_path).expect("read")).expect("parse");
+        meta["installedAt"] = "2026-01-01 00:00:00".into();
+        fs::write(&meta_path, meta.to_string()).expect("write");
+        let removed =
+            cleanup_obsolete_branch_versions(&versions_root, true, &[current.id.clone()], None)
+                .expect("cleanup");
+        assert_eq!(removed, vec![duplicate.id]);
+        assert_eq!(list_installed_versions(&versions_root).expect("list").len(), 1);
     }
 
     #[test]
