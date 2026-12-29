@@ -302,7 +302,7 @@ pub fn launch_browser_app_with_tracker(
         benchmark_window_size,
     )?;
 
-    let mut child = Command::new(&exe_path).args(&args).spawn().map_err(|err| {
+    let mut child = platform::spawn_guarded(Command::new(&exe_path).args(&args)).map_err(|err| {
         AppError::io(
             format!("Nepodařilo se spustit prohlížeč {browser_name}."),
             err,

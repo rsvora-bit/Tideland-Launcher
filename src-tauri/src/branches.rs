@@ -224,7 +224,7 @@ pub fn check_git_available() -> Result<(), AppError> {
     let mut cmd = Command::new("git");
     cmd.arg("--version").stdin(Stdio::null());
     platform::configure_git_std_command(&mut cmd);
-    let output = cmd.output().map_err(|err| {
+    let output = platform::output_guarded(&mut cmd).map_err(|err| {
         AppError::not_found(
             platform::GIT_MISSING_MESSAGE,
             err.to_string(),
@@ -314,7 +314,7 @@ fn run_command_with_timeout(
         .stderr(Stdio::piped());
     platform::configure_git_std_command(&mut cmd);
 
-    let mut child = cmd.spawn().map_err(|err| {
+    let mut child = platform::spawn_guarded(&mut cmd).map_err(|err| {
         if error_code == "NETWORK_ERROR" {
             AppError::network(context_msg, err.to_string())
         } else {
@@ -925,7 +925,7 @@ async fn run_cancellable_npm_step(
         .stderr(Stdio::piped());
     platform::configure_hidden_tokio_command(&mut cmd);
 
-    let mut child = cmd.spawn().map_err(|err| {
+    let mut child = platform::spawn_tokio_guarded(&mut cmd).map_err(|err| {
         AppError::io(
             format!("Nepodařilo se spustit `{npm_cmd} {}`.", npm_args.join(" ")),
             err,
@@ -2074,17 +2074,20 @@ bbbbbbbb11111111222222223333333344444444\trefs/heads/dev/v0.20.0-world
         let parse = || -> Vec<ApiLauncherRelease> {
             serde_json::from_str(
                 r#"[
-                {"tag_name":"v1.0","html_url":"mac","assets":[{"name":"Tideland.Launcher_1.0.0_universal.dmg","browser_download_url":"https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v1/Tideland.dmg"}]},
+                {"tag_name":"v0.6.0","html_url":"mac","assets":[{"name":"Tideland.Launcher_0.6.0_universal.dmg","browser_download_url":"https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v1/Tideland.dmg"}]},
                 {"tag_name":"v0.5.2","html_url":"win","assets":[{"name":"Tideland.Launcher_0.5.2_x64-setup.exe","browser_download_url":"https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v2/Tideland.exe"}]},
-                {"tag_name":"v0.6.0","html_url":"draft","draft":true,"assets":[{"name":"a.exe"}]},
+                {"tag_name":"v0.7.0","html_url":"draft","draft":true,"assets":[{"name":"a.exe"}]},
                 {"tag_name":"v9.0.0","html_url":"empty"}]"#,
             )
             .expect("releases")
         };
         let tag = |suffixes: &[&str]| newest_installable_release(parse(), suffixes).map(|r| r.tag_name);
-        assert_eq!(tag(&[".dmg"]).as_deref(), Some("v1.0"));
+        assert_eq!(tag(&[".dmg"]).as_deref(), Some("v0.6.0"));
         assert_eq!(tag(&[".exe", ".msi"]).as_deref(), Some("v0.5.2"));
         assert_eq!(tag(&[".deb"]), None);
+        // Installed 0.5.2 sees the shared 0.6.0 as an update, an installed 0.6.0 does not.
+        assert!(is_newer_semver("v0.6.0", "0.5.2"));
+        assert!(!is_newer_semver("v0.6.0", "0.6.0"));
         assert!(is_launcher_asset_eligible(
             "Tideland_0.6.0_x64-setup.exe",
             &[".exe"],
@@ -2096,7 +2099,7 @@ bbbbbbbb11111111222222223333333344444444\trefs/heads/dev/v0.20.0-world
             true
         ));
         assert!(is_launcher_asset_eligible(
-            "Tideland_1.0.0_universal.dmg",
+            "Tideland_0.6.0_universal.dmg",
             &[".dmg"],
             false
         ));

@@ -1561,7 +1561,7 @@ async fn clear_git_cache_cmd(
                     let mut cmd = std::process::Command::new("git");
                     cmd.arg("-C").arg(&repo).args(["worktree", "prune"]);
                     platform::configure_git_std_command(&mut cmd);
-                    let _ = cmd.output();
+                    let _ = platform::output_guarded(&mut cmd);
                 }
                 Ok(())
             }

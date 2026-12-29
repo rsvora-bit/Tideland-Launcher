@@ -26,10 +26,7 @@ pub fn app_data_root_in(home: &Path) -> PathBuf {
 }
 
 pub fn run_open(args: &[&OsStr], context_msg: &str) -> Result<(), AppError> {
-    let output = Command::new(OPEN_BIN)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
+    let output = super::output_guarded(Command::new(OPEN_BIN).args(args).stdin(Stdio::null()))
         .map_err(|err| AppError::io(context_msg, err))?;
     if output.status.success() {
         return Ok(());
@@ -199,11 +196,10 @@ pub fn git_ready() -> bool {
     }
     let ready = match find_in_path(&tool_search_path(), "git") {
         None => false,
-        Some(git) if git == Path::new(SYSTEM_GIT) => Command::new("/usr/bin/xcode-select")
-            .arg("-p")
-            .stdin(Stdio::null())
-            .output()
-            .is_ok_and(|out| out.status.success()),
+        Some(git) if git == Path::new(SYSTEM_GIT) => super::output_guarded(
+            Command::new("/usr/bin/xcode-select").arg("-p").stdin(Stdio::null()),
+        )
+        .is_ok_and(|out| out.status.success()),
         Some(_) => true,
     };
     if ready {

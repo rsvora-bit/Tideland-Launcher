@@ -70,6 +70,8 @@ impl ServerHandle {
     }
 }
 
+const PORT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
+
 #[derive(Clone)]
 struct ServerState {
     canonical_root: Arc<PathBuf>,
@@ -84,6 +86,21 @@ pub enum PathValidation {
     NotFound,
     Forbidden,
     BadRequest,
+}
+
+/// Binds the game port. SO_REUSEADDR lets a loopback bind succeed on macOS even when another
+/// program listens on 0.0.0.0, so a port that answers is treated as occupied first.
+async fn bind_local_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    let probe = tokio::time::timeout(PORT_PROBE_TIMEOUT, tokio::net::TcpStream::connect(addr)).await;
+    if matches!(probe, Ok(Ok(_))) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrInUse,
+            "another program is listening on this port",
+        ));
+    }
+    let listener = crate::platform::bind_listener_guarded(addr)?;
+    listener.set_nonblocking(true)?;
+    TcpListener::from_std(listener)
 }
 
 pub async fn start_server(
@@ -119,7 +136,7 @@ pub async fn start_server(
     }
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = TcpListener::bind(addr).await.map_err(|err| {
+    let listener = bind_local_listener(addr).await.map_err(|err| {
         if err.kind() == std::io::ErrorKind::AddrInUse {
             AppError::new(
                 "PORT_IN_USE",
@@ -445,7 +462,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     async fn find_free_port() -> u16 {
-        let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let l = crate::platform::bind_listener_guarded(SocketAddr::from(([127, 0, 0, 1], 0))).expect("bind");
         l.local_addr().expect("addr").port()
     }
 
@@ -619,17 +636,9 @@ mod tests {
 
         handle.stop().await;
 
-        // The OS may keep the closed HTTP connection in TIME_WAIT briefly.
-        let mut port_released = false;
-        for _ in 0..10 {
-            if let Ok(rebound) = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await {
-                drop(rebound);
-                port_released = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        assert!(port_released, "Port must be released after server stop");
+        // One strict attempt: a retry would hide a listener that outlived stop().
+        let rebound = bind_local_listener(SocketAddr::from(([127, 0, 0, 1], port))).await;
+        assert!(rebound.is_ok(), "Port must be released after server stop: {rebound:?}");
     }
 
     #[tokio::test]
@@ -703,5 +712,84 @@ mod tests {
         let port = blocker.local_addr().expect("addr").port();
         let res = start_server(dir.path().to_path_buf(), port, "dev".into(), "Dev".into()).await;
         assert_eq!(res.err().map(|e| e.code).as_deref(), Some("PORT_IN_USE"));
+    }
+
+    #[tokio::test]
+    async fn program_on_all_interfaces_reports_port_in_use() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("index.html"), "ok").expect("write");
+        let blocker = TcpListener::bind("0.0.0.0:0").await.expect("bind");
+        let port = blocker.local_addr().expect("addr").port();
+        let res = start_server(dir.path().to_path_buf(), port, "dev".into(), "Dev".into()).await;
+        assert_eq!(res.err().map(|e| e.code).as_deref(), Some("PORT_IN_USE"));
+    }
+
+    /// Restarts a listener while other threads spawn processes. Returns (restarts, busy ports).
+    #[cfg(unix)]
+    fn restart_listener_while_spawning(guarded: bool) -> (u32, u32) {
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let bind = |addr: SocketAddr| {
+            if guarded {
+                crate::platform::bind_listener_guarded(addr)
+            } else {
+                std::net::TcpListener::bind(addr)
+            }
+        };
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        let mut cmd = Command::new("/bin/sleep");
+                        cmd.arg("0.2").stdin(Stdio::null());
+                        let mut children: Vec<_> = (0..8)
+                            .filter_map(|_| {
+                                if guarded {
+                                    crate::platform::spawn_guarded(&mut cmd).ok()
+                                } else {
+                                    cmd.spawn().ok()
+                                }
+                            })
+                            .collect();
+                        for child in &mut children {
+                            let _ = child.wait();
+                        }
+                    }
+                });
+            }
+            let (mut restarts, mut busy) = (0, 0);
+            let started = std::time::Instant::now();
+            while started.elapsed() < std::time::Duration::from_secs(4) {
+                let Ok(first) = bind(SocketAddr::from(([127, 0, 0, 1], 0))) else { continue };
+                let addr = first.local_addr().expect("addr");
+                drop(first);
+                restarts += 1;
+                if bind(addr).is_err() {
+                    busy += 1;
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            (restarts, busy)
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawned_processes_never_keep_the_port() {
+        let (restarts, busy) = restart_listener_while_spawning(true);
+        assert!(restarts > 100, "only {restarts} restarts");
+        assert_eq!(busy, 0, "{busy} of {restarts} restarts found the port busy");
+    }
+
+    /// Evidence, not a gate: shows how often the race hits without the lock.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run with --ignored --nocapture"]
+    fn measure_port_leaks_with_and_without_the_lock() {
+        for guarded in [false, true] {
+            let (restarts, busy) = restart_listener_while_spawning(guarded);
+            println!("PORT-LEAK guarded={guarded} restarts={restarts} busy={busy}");
+        }
     }
 }
