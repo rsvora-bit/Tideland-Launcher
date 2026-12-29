@@ -270,7 +270,7 @@ export function HomeView({
               if (latestMainVersion) {
                 onSelectSource(`version:${latestMainVersion.id}`);
               } else {
-                onBuildBranch(remoteMainBranch);
+                onGoToVersions();
               }
             }}
           >
@@ -290,8 +290,6 @@ export function HomeView({
               onClick={() => {
                 if (latestDevBranchVersion) {
                   onSelectSource(`version:${latestDevBranchVersion.id}`);
-                } else if (remoteDevBranch) {
-                  onBuildBranch(remoteDevBranch);
                 } else {
                   onGoToVersions();
                 }
@@ -376,7 +374,12 @@ export function HomeView({
               {buildStatus.startedAtMs && (
                 <span className="field-hint" style={{ fontFamily: 'var(--font-mono)' }}>
                   {elapsedSec} s
-                  {buildStatus.estimatedTotalSec ? ` / ~${buildStatus.estimatedTotalSec} s` : ''}
+                  {buildStatus.estimatedTotalSec
+                    ? elapsedSec > buildStatus.estimatedTotalSec
+                      ? ' · dokončuji…'
+                      : ` / ~${buildStatus.estimatedTotalSec} s`
+                    : ''}
+                  {buildStatus.percent != null ? ` (${buildStatus.percent} %)` : ''}
                 </span>
               )}
             </div>

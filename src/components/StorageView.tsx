@@ -187,12 +187,21 @@ export function StorageView({
                 ? updates?.branchUpdates.find((b) => b.branch === ver.branch && b.updateAvailable)
                 : undefined;
 
+              const isActive = config.activeSource === `version:${ver.id}`;
+              const isLatestForBranch = Boolean(
+                ver.branch &&
+                  versions.find((other) => other.branch === ver.branch)?.id === ver.id
+              );
+
               return (
                 <div key={ver.id} className="list-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', alignItems: 'center' }}>
                     <div className="list-row-main">
                       <div className="list-row-title">
                         <span>{ver.customLabel || ver.name}</span>
+                        {isActive && <span className="badge badge-sea">Aktivní</span>}
+                        {isLatestForBranch && <span className="badge badge-success">Nejnovější</span>}
+                        {ver.pinned && <span className="badge">Připnuto</span>}
                         <span className="badge">{formatBytes(ver.sizeBytes)}</span>
                         {ver.fileCount != null && <span className="badge">{ver.fileCount} souborů</span>}
                         {isServedNow && <span className="badge badge-success">Běží na serveru</span>}

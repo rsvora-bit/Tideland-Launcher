@@ -377,6 +377,22 @@ export function SettingsView({
             />
           </div>
 
+          <div className="toggle-row" style={{ marginTop: '12px' }}>
+            <div>
+              <div className="field-label">Ponechat jen nejnovější build pro každou větev</div>
+              <span className="field-hint">
+                Při aktualizaci větve automaticky nahradí předchozí nepřipnutý slot téže větve.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Ponechat jen nejnovější build pro každou větev"
+              className="toggle-checkbox"
+              checked={config.keepOnlyLatestPerBranch ?? true}
+              onChange={(e) => commitConfig({ keepOnlyLatestPerBranch: e.target.checked })}
+            />
+          </div>
+
           {!config.friendMode && (
             <p className="field-hint" style={{ marginTop: '12px', marginBottom: 0 }}>
               Klávesové zkratky: <code>Ctrl+L</code> Logy · <code>F5</code> Zkontrolovat aktualizace ·{' '}

@@ -51,6 +51,7 @@ export interface LauncherConfig {
   diskLimitGb?: number | null;
   autoCheckIntegrityOnStartup?: boolean;
   autoCleanDebugTarget?: boolean;
+  keepOnlyLatestPerBranch?: boolean;
 }
 
 export interface LaunchPreset {

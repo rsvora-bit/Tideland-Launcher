@@ -86,7 +86,7 @@ export function Sidebar({
         </div>
         <div className="brand-text">
           <span className="brand-wordmark">TIDELAND</span>
-          <span className="brand-badge">LAUNCHER v0.5.0</span>
+          <span className="brand-badge">LAUNCHER v0.5.1</span>
         </div>
       </div>
 

@@ -112,6 +112,8 @@ pub struct LauncherConfig {
     pub auto_check_integrity_on_startup: bool,
     #[serde(default)]
     pub auto_clean_debug_target: bool,
+    #[serde(default = "default_true")]
+    pub keep_only_latest_per_branch: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -209,6 +211,7 @@ impl Default for LauncherConfig {
             disk_limit_gb: None,
             auto_check_integrity_on_startup: false,
             auto_clean_debug_target: false,
+            keep_only_latest_per_branch: true,
         }
     }
 }
@@ -604,6 +607,7 @@ mod tests {
             disk_limit_gb: None,
             auto_check_integrity_on_startup: false,
             auto_clean_debug_target: false,
+            keep_only_latest_per_branch: true,
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");

@@ -80,6 +80,7 @@ export function App() {
   const [benchmarks, setBenchmarks] = useState<SavedBenchmarkRun[]>([]);
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const [suppressBackupReminder, setSuppressBackupReminder] = useState(false);
   const [backupReminder, setBackupReminder] = useState<{
     title: string;
     message: string;
@@ -1166,11 +1167,22 @@ export function App() {
           <div className="modal-card">
             <h2 id="backup-reminder-title" className="modal-title">{backupReminder.title}</h2>
             <p className="modal-desc">{backupReminder.message}</p>
+            <label className="inline-group" style={{ marginBottom: '12px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={suppressBackupReminder}
+                onChange={(e) => setSuppressBackupReminder(e.target.checked)}
+              />
+              <span className="field-hint">Již nezobrazovat toto upozornění</span>
+            </label>
             <div className="modal-actions">
               <button
                 type="button"
                 className="btn"
-                onClick={() => setBackupReminder(null)}
+                onClick={() => {
+                  setSuppressBackupReminder(false);
+                  setBackupReminder(null);
+                }}
               >
                 Zrušit
               </button>
@@ -1179,7 +1191,12 @@ export function App() {
                 className="btn btn-sea"
                 onClick={() => {
                   const proceed = backupReminder.onProceed;
+                  const suppress = suppressBackupReminder;
+                  setSuppressBackupReminder(false);
                   setBackupReminder(null);
+                  if (suppress && snapshot) {
+                    void handleSaveConfig({ ...snapshot.config, autoBackupReminderOnSwitch: false });
+                  }
                   void handleImportBackup().then(() => proceed());
                 }}
               >
@@ -1190,7 +1207,12 @@ export function App() {
                 className="btn btn-primary"
                 onClick={() => {
                   const proceed = backupReminder.onProceed;
+                  const suppress = suppressBackupReminder;
+                  setSuppressBackupReminder(false);
                   setBackupReminder(null);
+                  if (suppress && snapshot) {
+                    void handleSaveConfig({ ...snapshot.config, autoBackupReminderOnSwitch: false });
+                  }
                   proceed();
                 }}
               >

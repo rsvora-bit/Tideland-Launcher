@@ -137,10 +137,13 @@ export function ActionDock({
               {buildStatus?.message ?? 'Sestavuji build…'}
               {buildStatus?.startedAtMs ? ` (${elapsedSec} s` : ''}
               {buildStatus?.startedAtMs && buildStatus?.estimatedTotalSec
-                ? ` / ~${buildStatus.estimatedTotalSec} s)`
+                ? elapsedSec > buildStatus.estimatedTotalSec
+                  ? ' · dokončuji…)'
+                  : ` / ~${buildStatus.estimatedTotalSec} s)`
                 : buildStatus?.startedAtMs
                   ? ')'
                   : ''}
+              {buildStatus?.percent != null ? ` · ${buildStatus.percent} %` : ''}
             </span>
           </div>
         )}
@@ -170,6 +173,13 @@ export function ActionDock({
                 ? `Rozbaluji ${downloadProgress.tagName}…`
                 : `Stahuji ${downloadProgress.tagName}${
                     downloadProgress.percent !== null ? ` — ${downloadProgress.percent} %` : ''
+                  }${
+                    downloadProgress.totalBytes
+                      ? ` (${(downloadProgress.downloadedBytes / (1024 * 1024)).toFixed(1)} / ${(
+                          downloadProgress.totalBytes /
+                          (1024 * 1024)
+                        ).toFixed(1)} MB)`
+                      : ''
                   }${
                     downloadProgress.speedBytesPerSec
                       ? ` · ${(downloadProgress.speedBytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`
