@@ -2,43 +2,27 @@
 
 Desktopový launcher a testovací nástroj pro hru **[Tideland](https://github.com/rsvora-bit/Tideland)** postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
 
-| Edice | Systém | Balíčky | Stav |
-| --- | --- | --- | --- |
-| **Windows `v0.6.0`** | Windows 10/11 (x64) | `.exe`, `.msi` | zdrojový kód v `main`, nevydáno (poslední veřejná verze je [v0.5.2](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2)) |
-| **macOS `v0.6.0`** | macOS 11 a novější (Apple Silicon i Intel) | `.dmg`, `.app` | zdrojový kód v `main`, nevydáno (první vydání pro macOS) |
+| Edice | Systém | Stažení |
+| --- | --- | --- |
+| Windows v0.6.0 | Windows 10/11 (x64) | [Stáhnout EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.0/Tideland.Launcher_0.6.0_x64-setup.exe) |
+| macOS v0.6.0 | macOS 11 a novější (Apple Silicon i Intel) | [Stáhnout DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.0/Tideland.Launcher_0.6.0_universal.dmg) |
 
-Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).## Stažení
+Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
 
-- [Windows – EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.5.2/Tideland.Launcher_0.5.2_x64-setup.exe) (veřejná verze 0.5.2)
-- [macOS – univerzální DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/latest) (0.6.0 zatím nevydáno)
+## Stažení
 
-Všechny balíčky jsou na stránce [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases). Ke každému patří soubor `.sha256` s kontrolním součtem.
+- **[Windows – EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.0/Tideland.Launcher_0.6.0_x64-setup.exe)**
+- **[macOS – univerzální DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.0/Tideland.Launcher_0.6.0_universal.dmg)**
 
-### Windows `v0.5.2`
+Vydání v0.6.0 obsahuje také technické soubory pro podepsané aktualizace a kontrolu integrity. Pro běžnou instalaci stačí jeden z výše uvedených souborů. Viz [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.0).
 
-- **`Tideland.Launcher_0.5.2_x64-setup.exe`** (doporučeno): běžný instalátor.
-- **`Tideland.Launcher_0.5.2_x64_en-US.msi`**: balíček pro Windows Installer.
+### Windows
 
-Kontrolní součet ověříš v PowerShellu a porovnáš s obsahem `.sha256`:
+Spusť EXE instalátor. Windows SmartScreen může zobrazit upozornění, protože instalátor nemá certifikát vydavatele. Kontrolní součet lze ověřit pomocí `Get-FileHash -Algorithm SHA256` a souboru `.sha256) z vydání.
 
-```powershell
-Get-FileHash -Algorithm SHA256 .\Tideland.Launcher_0.5.2_x64-setup.exe
-```
+### macOS
 
-Instalátory nejsou digitálně podepsané, takže se může ozvat Windows SmartScreen.
-
-### macOS `v0.6.0`
-
-Balíček `Tideland.Launcher_0.6.0_universal.dmg` se na GitHub Releases objeví s vydáním edice. Do té doby si aplikaci můžeš [sestavit ze zdrojových kódů](#macos).
-
-1. Ověř kontrolní součet v Terminálu a porovnej ho s obsahem `.sha256`:
-
-   ```bash
-   shasum -a 256 ~/Downloads/Tideland.Launcher_0.6.0_universal.dmg
-   ```
-
-2. Otevři `.dmg` a přetáhni **Tideland Launcher** do složky **Aplikace**.
-3. Aplikace není notarizovaná u Applu, proto ji macOS napoprvé zablokuje. Povol ji v **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít**.
+Otevři DMG a přetáhni **Tideland Launcher** do složky **Aplikace**. Aplikace není notarizovaná u Applu, proto může macOS vyžadovat povolení v **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít**.
 
 ### Git a Node.js
 
