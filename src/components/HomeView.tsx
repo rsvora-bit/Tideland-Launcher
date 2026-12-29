@@ -109,9 +109,18 @@ export function HomeView({
     [lastUpdates]
   );
   const latestStableRelease = useMemo(
-    () => lastUpdates?.releases.find((release) => !release.prerelease && release.zipAsset) ?? null,
+    () => [...(lastUpdates?.releases ?? [])]
+      .filter((release) => !release.prerelease && release.zipAsset)
+      .sort((a, b) => compareReleaseTags(b.tagName, a.tagName))[0] ?? null,
     [lastUpdates]
   );
+  const newerStableRelease = latestStableRelease && activeVersion?.releaseTag &&
+    compareReleaseTags(latestStableRelease.tagName, activeVersion.releaseTag) > 0
+    ? latestStableRelease : null;
+  const downloadableStableRelease = newerStableRelease ?? latestStableRelease;
+  const installedStableRelease = downloadableStableRelease
+    ? versions.find((version) => version.releaseTag === downloadableStableRelease.tagName) ?? null
+    : null;
 
   const activeBranchUpdate: BranchUpdateInfo | null = useMemo(() => {
     if (!lastUpdates || !activeVersion?.branch) return null;
@@ -406,19 +415,29 @@ export function HomeView({
           </div>
         )}
 
-        {!isInstalledReady && !buildRunning && (
+        {(!isInstalledReady || newerStableRelease) && !buildRunning && (
           <div className="empty-state" style={{ marginTop: '4px' }}>
-            <strong>Vybraný kanál ještě není nainstalovaný</strong>
-            <span>Stabilní vydání stáhneš přímo tady. Vývojovou větev lze připravit v režimu pro vývojáře.</span>
+            <strong>{isInstalledReady ? `Nové stabilní vydání ${newerStableRelease?.tagName} je dostupné` : 'Vybraný kanál ještě není nainstalovaný'}</strong>
+            <span>{isInstalledReady ? 'Aktualizuj stávající výběr novým stabilním vydáním.' : 'Stabilní vydání stáhneš přímo tady. Vývojovou větev lze připravit v režimu pro vývojáře.'}</span>
             <div className="inline-group" style={{ marginTop: '10px', flexWrap: 'wrap' }}>
-              {latestStableRelease ? (
+              {downloadableStableRelease ? (
+                installedStableRelease ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onSelectSource(`version:${installedStableRelease.id}`)}
+                  >
+                    Vybrat nainstalované vydání {downloadableStableRelease.tagName}
+                  </button>
+                ) : (
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={() => onDownloadRelease(latestStableRelease)}
+                  onClick={() => onDownloadRelease(downloadableStableRelease)}
                 >
-                  Stáhnout {latestStableRelease.tagName}
+                  {isInstalledReady ? 'Stáhnout aktualizaci' : 'Stáhnout'} {downloadableStableRelease.tagName}
                 </button>
+                )
               ) : (
                 <span className="field-hint">
                   Pro stabilní vydání zatím není dostupný instalační ZIP. Zkus později nebo použij Knihovnu verzí.
@@ -533,4 +552,14 @@ export function HomeView({
       )}
     </>
   );
+}
+
+function compareReleaseTags(left: string, right: string): number {
+  const parse = (value: string) => value.replace(/^v/i, '').split(/[.-]/).map((part) => /^\d+$/.test(part) ? Number(part) : -1);
+  const a = parse(left); const b = parse(right);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
 }

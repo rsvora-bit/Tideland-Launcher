@@ -79,6 +79,11 @@ export function App() {
   );
   const [storedLauncherUpdate, setLauncherUpdate] = useState<import('./types').LauncherUpdateInfo | null>(null);
   const [launcherUpdateDismissed, setLauncherUpdateDismissed] = useState(false);
+  const [signedUpdate, setSignedUpdate] = useState<LauncherUpdateInfo | null>(null);
+  const [updaterBusy, setUpdaterBusy] = useState(false);
+  const [updaterInstallSupported, setUpdaterInstallSupported] = useState(true);
+  const [updaterProgress, setUpdaterProgress] = useState<string | null>(null);
+  const [updaterError, setUpdaterError] = useState<string | null>(null);
   const [oldBuilds, setOldBuilds] = useState<InstalledVersion[]>([]);
   const [cleaningBuilds, setCleaningBuilds] = useState(false);
   const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
@@ -107,6 +112,7 @@ export function App() {
 
   const lastBackdropKeyRef = useRef<string | null>(null);
   const initialUpdateCheckRanRef = useRef(false);
+  const platformRef = useRef<LauncherSnapshot['browsers'] | null>(null);
 
   const refreshBackdrop = useCallback(async (key: string) => {
     if (lastBackdropKeyRef.current === key) return;
@@ -139,6 +145,7 @@ export function App() {
           launcherApi.listBenchmarks().catch(() => [] as SavedBenchmarkRun[]),
         ]);
         setSnapshot(snap);
+        platformRef.current = snap.browsers;
         setBuildRunning(snap.buildRunning);
         setLogs(initialLogs);
         setBenchmarks(benchList);
@@ -229,6 +236,70 @@ export function App() {
     }
   }, []);
 
+  const handleCheckSignedUpdate = useCallback(async (force = false) => {
+    let lastCheck: string | null = null;
+    try { lastCheck = window.localStorage.getItem(LAST_LAUNCHER_CHECK_KEY); } catch { /* storage may be disabled */ }
+    if (!force && !shouldCheckLauncherUpdate(lastCheck)) return;
+    try {
+      const installSupported = await launcherApi.canUpdateLauncher();
+      setUpdaterInstallSupported(installSupported);
+      const update = await launcherApi.checkSignedLauncherUpdate();
+      try { window.localStorage.setItem(LAST_LAUNCHER_CHECK_KEY, String(Date.now())); } catch { /* storage may be disabled */ }
+      if (update) {
+        setSignedUpdate(update);
+        const info = update;
+        setLauncherUpdate(info);
+        try { window.localStorage.setItem(CACHED_LAUNCHER_UPDATE_KEY, JSON.stringify(info)); } catch { /* storage may be disabled */ }
+      } else {
+        setSignedUpdate(null);
+        setLauncherUpdate(null);
+        try { window.localStorage.removeItem(CACHED_LAUNCHER_UPDATE_KEY); } catch { /* storage may be disabled */ }
+      }
+      setUpdaterError(update && !installSupported
+        ? (isMac(platformRef.current ?? undefined)
+          ? 'Přesuňte aplikaci do složky Aplikace a spusťte ji odtud. Aktualizaci nelze nainstalovat z DMG ani dočasného umístění.'
+          : 'Tato instalace Windows vyžaduje ruční stažení odpovídajícího instalátoru. Použijte odkaz na stránku vydání.')
+        : null);
+    } catch (error) {
+      try { window.localStorage.setItem(LAST_LAUNCHER_CHECK_KEY, String(Date.now())); } catch { /* storage may be disabled */ }
+      setUpdaterError(`Kontrola aktualizace launcheru selhala. ${String(error)}`);
+    }
+  }, []);
+
+  const handleInstallLauncherUpdate = useCallback(async () => {
+    if (buildRunning) {
+      setUpdaterError('Aktualizaci launcheru nelze spustit během sestavování hry. Zkuste to po dokončení.');
+      return;
+    }
+    setUpdaterBusy(true);
+    setUpdaterError(null);
+    setUpdaterProgress('Připravuji podepsanou aktualizaci…');
+    try {
+      if (!signedUpdate && !(await launcherApi.checkSignedLauncherUpdate())) {
+        setSignedUpdate(null);
+        setLauncherUpdate(null);
+        setUpdaterProgress(null);
+        return;
+      }
+      const unlisten = await launcherApi.onLauncherUpdateProgress((progress) => {
+        const pct = progress.totalBytes && progress.totalBytes > 0
+          ? ` ${Math.min(100, Math.round(progress.downloadedBytes / progress.totalBytes * 100))}%`
+          : '';
+        setUpdaterProgress(progress.finished ? 'Instalace připravena…' : `Stahuji aktualizaci${pct}`);
+      });
+      try {
+        await launcherApi.installSignedLauncherUpdate();
+      } finally {
+        unlisten();
+      }
+    } catch (error) {
+      setUpdaterError(`Aktualizaci se nepodařilo nainstalovat. ${String(error)}`);
+      setUpdaterProgress(null);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  }, [buildRunning, signedUpdate]);
+
   useEffect(() => {
     void loadSnapshot({ silent: false }).then(() => {
       if (!initialUpdateCheckRanRef.current) {
@@ -242,10 +313,11 @@ export function App() {
         if (cachedLauncherUpdate) {
           setLauncherUpdate(cachedLauncherUpdate);
         }
-        void handleCheckUpdates(false, shouldCheckLauncherUpdate(lastLauncherCheck));
+        void handleCheckUpdates(false, false);
+        void handleCheckSignedUpdate(shouldCheckLauncherUpdate(lastLauncherCheck));
       }
     });
-  }, [loadSnapshot, handleCheckUpdates]);
+  }, [loadSnapshot, handleCheckUpdates, handleCheckSignedUpdate]);
 
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
@@ -585,6 +657,7 @@ export function App() {
         downloadUrl: rel.zipAsset.downloadUrl,
         releaseNotes: rel.body.trim().length > 0 ? rel.body : null,
         expectedSha256: rel.zipAsset.sha256 ?? null,
+        expectedSizeBytes: rel.zipAsset.sizeBytes,
       });
       await loadSnapshot({ silent: true });
       await handleCheckUpdates(false);
@@ -979,13 +1052,15 @@ export function App() {
                   {launcherUpdate.releaseNotes.trim().slice(0, 500) || 'Instalační balíček pro tento systém je připraven.'}
                 </p>
               </div>
-              <button type="button" className="btn btn-primary" onClick={() => void handleOpenReleaseUrl(launcherUpdate.installerUrl)}>
-                Aktualizovat
+      <button type="button" className="btn btn-primary" disabled={updaterBusy || buildRunning || !updaterInstallSupported} onClick={() => void handleInstallLauncherUpdate()}>
+                {updaterBusy ? (updaterProgress ?? 'Aktualizuji…') : updaterInstallSupported ? 'Aktualizovat' : 'Použít instalátor'}
               </button>
+              <button type="button" className="btn" onClick={() => void handleOpenReleaseUrl(launcherUpdate.htmlUrl)}>Instalátor / podrobnosti</button>
               <button type="button" className="btn" onClick={() => setLauncherUpdateDismissed(true)}>
                 Později
               </button>
             </section>
+            {updaterError && <p role="alert" className="field-hint" style={{ color: 'var(--danger, #f88)' }}>{updaterError} <button type="button" className="btn" onClick={() => void handleCheckSignedUpdate(true)}>Zkusit znovu</button></p>}
           </div>
         )}
 
@@ -1004,7 +1079,7 @@ export function App() {
               buildRunning={buildRunning}
               buildStatus={buildStatus}
               onSelectSource={handleSelectSource}
-              onCheckUpdates={() => void handleCheckUpdates(true)}
+              onCheckUpdates={() => { void handleCheckUpdates(true, false); void handleCheckSignedUpdate(true); }}
               onBuildBranch={handleBuildBranch}
               onDownloadRelease={(release) => void handleDownloadRelease(release)}
               onGoToVersions={() => setActiveTab('versions')}
@@ -1145,6 +1220,7 @@ export function App() {
               isolatedProfileDir={snapshot?.isolatedProfileDir ?? ''}
               launcherVersion={snapshot?.launcherVersion ?? '—'}
               launcherUpdate={launcherUpdate}
+              launcherUpdaterError={updaterError}
               checkingUpdates={checkingUpdates}
               onSaveConfig={handleSaveConfig}
               onPickDevRepo={handlePickDevRepo}
@@ -1157,7 +1233,7 @@ export function App() {
               onImportConfig={() => void handleImportConfig()}
               onReopenWizard={() => setWizardManualOpen(true)}
               onOpenFolder={handleOpenFolder}
-              onCheckUpdates={() => void handleCheckUpdates(true)}
+              onCheckUpdates={() => { void handleCheckUpdates(true, false); void handleCheckSignedUpdate(true); }}
             />
           )}
 

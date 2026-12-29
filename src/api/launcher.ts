@@ -12,6 +12,8 @@ import type {
   IntegrityReport,
   LauncherConfig,
   LauncherSnapshot,
+  LauncherUpdateInfo,
+  LauncherUpdaterProgress,
   LogEntry,
   RemoteBranchInfo,
   SaveBackupEntry,
@@ -55,6 +57,11 @@ export function formatBytes(bytes: number): string {
 }
 
 export const launcherApi = {
+  canUpdateLauncher: () => invoke<boolean>('can_update_launcher_cmd'),
+  checkSignedLauncherUpdate: () => invoke<LauncherUpdateInfo | null>('check_signed_launcher_update_cmd'),
+  installSignedLauncherUpdate: () => invoke<void>('install_signed_launcher_update_cmd'),
+  onLauncherUpdateProgress: (handler: (progress: LauncherUpdaterProgress) => void) =>
+    listen<LauncherUpdaterProgress>('launcher-update-progress', (event) => handler(event.payload)),
   getSnapshot: () => invoke<LauncherSnapshot>('get_launcher_snapshot'),
   updateConfig: (config: LauncherConfig) =>
     invoke<LauncherConfig>('update_config', { config }),
@@ -95,6 +102,7 @@ export const launcherApi = {
     downloadUrl: string;
     releaseNotes: string | null;
     expectedSha256?: string | null;
+    expectedSizeBytes?: number;
   }) => invoke<InstalledVersion>('download_github_release_cmd', params),
   deleteVersion: (id: string) => invoke<void>('delete_version_cmd', { id }),
   verifyVersionIntegrity: (id: string) =>

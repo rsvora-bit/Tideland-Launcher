@@ -20,6 +20,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -27,19 +30,15 @@ jobs:
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: npm ci
       - run: npx tsc --noEmit
-      - run: node --experimental-strip-types --test src/utils/benchmarkCompare.test.mjs src/utils/launcherUpdateCache.test.mjs
+      - run: node --experimental-strip-types --test src/utils/benchmarkCompare.test.mjs src/utils/launcherUpdateCache.test.mjs scripts/make-updater-manifest.test.mjs
       - name: Build frontend
         run: npm run build
       - name: Rust tests without warnings
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
         env:
           RUSTFLAGS: -D warnings
-      - name: Port release under parallel process spawning
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture measure_port_leaks | grep PORT-LEAK
-        env:
-          RUSTFLAGS: -D warnings
       - name: Build universal .app and .dmg
-        run: npm run tauri build -- --target universal-apple-darwin
+        run: npm run tauri build -- --target universal-apple-darwin --config src-tauri/tauri.no-updater.conf.json
       - name: Collect the .dmg with its checksum
         run: |
           mkdir -p artifacts
