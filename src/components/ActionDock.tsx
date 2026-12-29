@@ -52,6 +52,7 @@ export function ActionDock({
   onToggleLogs,
   onSwitchProfileMode,
   onPlay,
+  onInstall,
   onUpdateBranch,
   onCancelBuild,
   onStopServer,
@@ -221,10 +222,11 @@ export function ActionDock({
           <button
             type="button"
             className="btn-play"
-            disabled
-            title="Nejprve si stáhněte nebo vyberte verzi hry v Knihovně verzí"
+            disabled={Boolean(downloadProgress)}
+            onClick={onInstall}
+            title="Otevřít knihovnu a vybrat nebo stáhnout hru"
           >
-            Stáhnout Tideland
+            Vybrat / stáhnout hru
           </button>
         ) : updateAvailableBranch ? (
           <>

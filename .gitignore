@@ -24,3 +24,9 @@ config.json
 Thumbs.db
 .vscode/
 *.local
+
+# Local audits and nested working repositories
+/audit-bundle.md
+/launcher-audit.md
+/make-audit.ps1
+/git-cache/

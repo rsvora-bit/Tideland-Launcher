@@ -1833,8 +1833,9 @@ async fn uninstall_version_cmd(
     state.invalidate_storage_cache();
     let versions_dir_after = state.versions_dir();
     let mut cfg = read_config_clone(&state)?;
-    let mut cfg_changed = cfg.version_ports.remove(&id).is_some()
-        || cfg.version_profiles.remove(&id).is_some();
+    let removed_port = cfg.version_ports.remove(&id).is_some();
+    let removed_profile = cfg.version_profiles.remove(&id).is_some();
+    let mut cfg_changed = removed_port || removed_profile;
     if cfg.active_source == format!("version:{id}") {
         cfg.active_source = list_installed_versions(&versions_dir_after)
             .ok()

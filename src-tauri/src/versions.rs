@@ -1985,11 +1985,6 @@ pub async fn fetch_github_releases(
                 .assets
                 .iter()
                 .find(|a| a.name.eq_ignore_ascii_case("dist.zip"))
-                .or_else(|| {
-                    r.assets
-                        .iter()
-                        .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
-                })
                 .map(|a| GithubReleaseAssetInfo {
                     name: a.name.clone(),
                     download_url: a.browser_download_url.clone(),

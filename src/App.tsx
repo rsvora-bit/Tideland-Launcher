@@ -1,3 +1,4 @@
+import { hasPlayableSelection } from './utils/gameSelection';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { formatBytes, launcherApi, normalizeAppError } from './api/launcher';
@@ -261,7 +262,7 @@ export function App() {
           : 'Tato instalace Windows vyžaduje ruční stažení odpovídajícího instalátoru. Použijte odkaz na stránku vydání.')
         : null);
     } catch (error) {
-      try { window.localStorage.setItem(LAST_LAUNCHER_CHECK_KEY, String(Date.now())); } catch { /* storage may be disabled */ }
+      try { window.localStorage.removeItem(LAST_LAUNCHER_CHECK_KEY); } catch { /* storage may be disabled */ }
       setUpdaterError(`Kontrola aktualizace launcheru selhala. ${String(error)}`);
     }
   }, []);
@@ -400,14 +401,20 @@ export function App() {
         }
       } else if (mod && e.key.toLowerCase() === 'enter' && !inInput) {
         e.preventDefault();
-        if (!buildRunning) {
+        const current = configRef.current;
+        const ready = hasPlayableSelection(
+          current?.activeSource, current?.friendMode,
+          Boolean(snapshot?.devStatus.valid && snapshot.devStatus.distReady),
+          snapshot?.versions.map((v) => v.id) ?? []
+        );
+        if (!buildRunning && ready) {
           void handlePlay();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [buildRunning, checkingUpdates, handleCheckUpdates, mac]);
+  }, [buildRunning, checkingUpdates, handleCheckUpdates, mac, snapshot]);
 
   const showError = (err: unknown) => {
     const parsed = normalizeAppError(err);
@@ -659,11 +666,25 @@ export function App() {
         expectedSha256: rel.zipAsset.sha256 ?? null,
         expectedSizeBytes: rel.zipAsset.sizeBytes,
       });
+      const current = configRef.current;
+      const selectedReady = hasPlayableSelection(
+        current?.activeSource, current?.friendMode,
+        Boolean(snapshot?.devStatus.valid && snapshot.devStatus.distReady),
+        snapshot?.versions.map((v) => v.id) ?? []
+      );
+      let selectionWarning = '';
+      if (current && !selectedReady) {
+        try {
+          await launcherApi.updateConfig({ ...current, activeSource: `version:${installed.id}` });
+        } catch {
+          selectionWarning = ' Verzi vyberte v knihovně verzí.';
+        }
+      }
       await loadSnapshot({ silent: true });
       await handleCheckUpdates(false);
       setBanner({
-        kind: 'success',
-        text: `Release ${rel.tagName} byl stažen a nainstalován (${installed.id}).`,
+        kind: selectionWarning ? 'warn' : 'success',
+        text: `Release ${rel.tagName} byl stažen a nainstalován.${selectionWarning}`,
       });
     } catch (err) {
       setDownloadProgress(null);
@@ -1060,7 +1081,13 @@ export function App() {
                 Později
               </button>
             </section>
-            {updaterError && <p role="alert" className="field-hint" style={{ color: 'var(--danger, #f88)' }}>{updaterError} <button type="button" className="btn" onClick={() => void handleCheckSignedUpdate(true)}>Zkusit znovu</button></p>}
+          </div>
+        )}
+        {updaterError && !launcherUpdateDismissed && (
+          <div style={{ padding: '0 26px' }}>
+            <p role="alert" className="field-hint" style={{ color: 'var(--danger, #f88)' }}>
+              {updaterError} <button type="button" className="btn" onClick={() => void handleCheckSignedUpdate(true)}>Zkusit znovu</button>
+            </p>
           </div>
         )}
 
