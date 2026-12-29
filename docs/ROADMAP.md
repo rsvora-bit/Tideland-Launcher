@@ -31,7 +31,7 @@
 - Slot Diff načítá náhledy přes Rust pouze z cest oficiálního repozitáře, s HTTPS, limitem 2 MB, allowlistem MIME a kontrolou signatury PNG/JPEG/WebP. CSP zůstává omezená na lokální, `data:` a `blob:` obrázky.
 - Domovská obrazovka nabízí stažení nejnovějšího stabilního ZIP assetu, pokud ho release poskytuje. Vývojový build zůstává v režimu pro vývojáře.
 - Kontrola vydání launcheru vybírá instalační asset pro aktuální OS a architekturu. Její výsledek se uloží mezi spuštěními a její četnost je oddělená od pravidelné kontroly aktualizací herních větví a vydání. Podepsaný Tauri Updater ověřuje podpis podle veřejného klíče v konfiguraci. Vydání vzniká jako draft ve schvalovaném prostředí `launcher-release`; postup popisuje [signed-updater.md](signed-updater.md).
-- macOS CI lze spustit i na větvi `dev/**`. Přidán odpovídající Windows x64 build a Rust test workflow.
+- Plné Windows a macOS balíčky se sestavují ručně přes `workflow_dispatch`. Rychlé kontroly PR běží samostatně na obou platformách.
 - Savy hry jsou uloženy v browser `localStorage` pod pěti klíči `tideland:save:v1:slot:1` až `:5`; nastavení hry používá `tideland:settings:v1`. Launcher tyto klíče neupravuje. Jejich zachování závisí na zachování browser profilu a původu `http://127.0.0.1:<port>`.
 
 ### Zbývající ověření
