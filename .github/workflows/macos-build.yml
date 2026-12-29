@@ -14,12 +14,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-build-${{ github.ref }}
-  cancel-in-progress: true
+  # One group per commit, so a new push never cancels a build that is still queued.
+  group: macos-build-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: macos-15
+    # Intel runner: the arm64 queue can be long. The bundle is universal either way.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
