@@ -282,6 +282,8 @@ select:focus-visible {
 }
 
 .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
   display: inline-flex;
   align-self: flex-start;
   border-radius: var(--radius-sm);
