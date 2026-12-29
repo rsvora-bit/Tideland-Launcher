@@ -7,6 +7,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const DEFAULT_PORT: u16 = 4173;
+#[allow(dead_code)]
+pub const CURRENT_TERMS_VERSION: &str = "1.0";
 static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -114,6 +116,12 @@ pub struct LauncherConfig {
     pub auto_clean_debug_target: bool,
     #[serde(default = "default_true")]
     pub keep_only_latest_per_branch: bool,
+    #[serde(default)]
+    pub first_run_completed: bool,
+    #[serde(default)]
+    pub terms_accepted_version: Option<String>,
+    #[serde(default)]
+    pub custom_data_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -212,8 +220,51 @@ impl Default for LauncherConfig {
             auto_check_integrity_on_startup: false,
             auto_clean_debug_target: false,
             keep_only_latest_per_branch: true,
+            first_run_completed: false,
+            terms_accepted_version: None,
+            custom_data_dir: None,
         }
     }
+}
+
+pub fn validate_custom_data_dir(raw: &str) -> Result<std::path::PathBuf, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_input(
+            "Cesta k datové složce nesmí být prázdná.",
+            "empty custom_data_dir",
+        ));
+    }
+    let path = std::path::PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err(AppError::invalid_input(
+            "Cesta k datové složce musí být absolutní.",
+            trimmed.to_string(),
+        ));
+    }
+    let norm = trimmed.replace('/', "\\").to_ascii_lowercase();
+    let trimmed_norm = norm.trim_end_matches('\\');
+    if trimmed_norm.len() <= 2 && trimmed_norm.ends_with(':') {
+        return Err(AppError::invalid_input(
+            "Datová složka nesmí ukazovat na kořen disku.",
+            trimmed.to_string(),
+        ));
+    }
+    for forbidden in ["\\windows", "\\system32", "\\program files", "\\program files (x86)"] {
+        if trimmed_norm.ends_with(forbidden) || trimmed_norm.contains(&format!("{forbidden}\\")) {
+            return Err(AppError::invalid_input(
+                "Datová složka nesmí ukazovat do systémového adresáře Windows.",
+                trimmed.to_string(),
+            ));
+        }
+    }
+    fs::create_dir_all(&path)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit datovou složku.", err))?;
+    let probe = path.join(format!(".tideland-write-test-{}.tmp", std::process::id()));
+    fs::write(&probe, b"ok")
+        .map_err(|err| AppError::io("Do vybrané datové složky nelze zapisovat.", err))?;
+    let _ = fs::remove_file(&probe);
+    Ok(path)
 }
 
 pub fn is_safe_branch_name(branch: &str) -> bool {
@@ -608,6 +659,9 @@ mod tests {
             auto_check_integrity_on_startup: false,
             auto_clean_debug_target: false,
             keep_only_latest_per_branch: true,
+            first_run_completed: false,
+            terms_accepted_version: None,
+            custom_data_dir: None,
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");
@@ -678,5 +732,33 @@ mod tests {
         assert_eq!(reloaded.config.launch_presets.len(), 1);
         assert_eq!(reloaded.config.launch_presets[0].name, "RTX Benchmark");
         assert_eq!(reloaded.config.disk_limit_gb, Some(10));
+    }
+
+    #[test]
+    fn first_run_wizard_migration_and_custom_data_dir_validation() {
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.json");
+        let legacy_json = r#"{"port":4173,"activeSource":"dev"}"#;
+        fs::write(&cfg_path, legacy_json).expect("write");
+        let loaded = load_config_from_path(&cfg_path);
+        assert!(!loaded.config.first_run_completed);
+        assert_eq!(loaded.config.terms_accepted_version, None);
+
+        assert!(validate_custom_data_dir("C:\\").is_err());
+        assert!(validate_custom_data_dir("C:\\Windows\\System32").is_err());
+        let valid_dir = dir.path().join("custom-data");
+        assert!(validate_custom_data_dir(&valid_dir.to_string_lossy()).is_ok());
+
+        let mut cfg = loaded.config;
+        cfg.first_run_completed = true;
+        cfg.terms_accepted_version = Some(CURRENT_TERMS_VERSION.to_string());
+        cfg.custom_data_dir = Some(valid_dir.to_string_lossy().to_string());
+        save_config_atomic(&cfg_path, &cfg).expect("save");
+        let reloaded = load_config_from_path(&cfg_path);
+        assert!(reloaded.config.first_run_completed);
+        assert_eq!(
+            reloaded.config.terms_accepted_version.as_deref(),
+            Some(CURRENT_TERMS_VERSION)
+        );
     }
 }

@@ -4,6 +4,8 @@ export interface AppError {
   detail: string;
 }
 
+export const CURRENT_TERMS_VERSION = '1.0';
+
 export type BrowserChoice = 'auto' | 'chrome' | 'edge' | 'custom';
 export type ProfileMode = 'system' | 'isolated';
 export type BenchmarkWindowSize =
@@ -52,6 +54,9 @@ export interface LauncherConfig {
   autoCheckIntegrityOnStartup?: boolean;
   autoCleanDebugTarget?: boolean;
   keepOnlyLatestPerBranch?: boolean;
+  firstRunCompleted?: boolean;
+  termsAcceptedVersion?: string | null;
+  customDataDir?: string | null;
 }
 
 export interface LaunchPreset {

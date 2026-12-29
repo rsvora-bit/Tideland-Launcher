@@ -27,6 +27,7 @@ interface SettingsViewProps {
   onExportDiagnostics: () => void;
   onExportConfig: () => void;
   onImportConfig: () => void;
+  onReopenWizard: () => void;
   onOpenFolder: (
     target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
   ) => void;
@@ -58,6 +59,7 @@ export function SettingsView({
   onExportDiagnostics,
   onExportConfig,
   onImportConfig,
+  onReopenWizard,
   onOpenFolder,
 }: SettingsViewProps) {
   const [portInput, setPortInput] = useState(String(config.port));
@@ -108,6 +110,9 @@ export function SettingsView({
           </button>
           <button type="button" className="btn" onClick={onImportConfig}>
             Importovat nastavení
+          </button>
+          <button type="button" className="btn" onClick={onReopenWizard}>
+            Znovu otevřít průvodce nastavení
           </button>
           <button type="button" className="btn btn-sea" onClick={onExportDiagnostics}>
             Export diagnostiky

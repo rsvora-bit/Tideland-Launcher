@@ -119,6 +119,11 @@ export const launcherApi = {
   compareVersions: (idA: string, idB: string) =>
     invoke<import('../types').VersionDiffReport>('compare_versions_cmd', { idA, idB }),
   exportLogs: (destPath: string) => invoke<void>('export_logs_cmd', { destPath }),
+  validateDataDir: (path: string) =>
+    invoke<{ valid: boolean; path: string; freeBytes: number | null; error: string | null }>(
+      'validate_data_dir_cmd',
+      { path }
+    ),
   exportBackup: (id: string, destPath: string) =>
     invoke<void>('export_backup_cmd', { id, destPath }),
   deleteBackup: (id: string) => invoke<void>('delete_backup_cmd', { id }),

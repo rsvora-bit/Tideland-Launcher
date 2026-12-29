@@ -1587,6 +1587,38 @@ async fn import_version_bundle_cmd(
     Ok(installed)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataDirCheckResult {
+    pub valid: bool,
+    pub path: String,
+    pub free_bytes: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+async fn validate_data_dir_cmd(path: String) -> Result<DataDirCheckResult, AppError> {
+    tokio::task::spawn_blocking(move || match crate::config::validate_custom_data_dir(&path) {
+        Ok(valid_path) => {
+            let free_bytes = platform::disk_space_info(&valid_path).0;
+            Ok(DataDirCheckResult {
+                valid: true,
+                path: valid_path.display().to_string(),
+                free_bytes,
+                error: None,
+            })
+        }
+        Err(err) => Ok(DataDirCheckResult {
+            valid: false,
+            path,
+            free_bytes: None,
+            error: Some(err.message),
+        }),
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při ověřování datové složky.", err))?
+}
+
 #[tauri::command]
 async fn export_logs_cmd(state: State<'_, AppState>, dest_path: String) -> Result<(), AppError> {
     let entries = state
@@ -2377,6 +2409,7 @@ pub fn run() {
             compare_versions_cmd,
             export_version_bundle_cmd,
             import_version_bundle_cmd,
+            validate_data_dir_cmd,
             export_logs_cmd,
             set_backup_label_cmd,
             export_backup_cmd,
