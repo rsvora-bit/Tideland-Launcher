@@ -54,6 +54,7 @@ export function HomeView({
   onRetry,
 }: HomeViewProps) {
   const [expandedChangelogOpen, setExpandedChangelogOpen] = useState(false);
+  const [showChangelogCard, setShowChangelogCard] = useState(false);
   const [parsedReleaseNotes, setParsedReleaseNotes] = useState<StructuredChangelog | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -216,7 +217,17 @@ export function HomeView({
 
   return (
     <>
-      <section className="glass-card hero-card">
+      <section
+        className="glass-card hero-card"
+        style={{
+          background:
+            activeVersion?.branch === 'main'
+              ? 'linear-gradient(135deg, rgba(16, 36, 34, 0.92), rgba(16, 29, 26, 0.86))'
+              : activeVersion?.branch?.startsWith('dev/')
+                ? 'linear-gradient(135deg, rgba(42, 29, 20, 0.90), rgba(16, 29, 26, 0.86))'
+                : undefined,
+        }}
+      >
         <div className="hero-top-row">
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
@@ -425,23 +436,61 @@ export function HomeView({
         )}
       </section>
 
-      <section className="glass-card">
-        <div className="card-header-row" style={{ marginBottom: '10px' }}>
-          <div>
-            <h2 className="card-title">Novinky &amp; Changelog</h2>
+      {versions.length === 0 && !(devMode && !config.friendMode && devStatus.distReady) && (
+        <section className="glass-card">
+          <div className="empty-state" style={{ textAlign: 'left', padding: '12px 4px' }}>
+            <h2 className="card-title" style={{ marginBottom: '6px' }}>
+              Zatím nemáš nainstalovanou žádnou verzi hry
+            </h2>
+            <p className="field-hint" style={{ marginBottom: '12px' }}>
+              Vyber si v Knihovně verzí stabilní vydání (Main), nejnovější vývojovou větev (Dev),
+              nebo naimportuj vlastní .zip balíček.
+            </p>
+            <button type="button" className="btn btn-primary" onClick={onGoToVersions}>
+              Otevřít Knihovnu verzí
+            </button>
           </div>
-        </div>
+        </section>
+      )}
 
-        <ChangelogPanel
-          changelog={changelog}
-          releaseNotes={parsedReleaseNotes}
-          newCommits={activeBranchUpdate?.newCommits ?? []}
-          branchLabel={activeBranchUpdate?.branch ?? null}
-          compact
-          onOpenReleaseUrl={onOpenReleaseUrl}
-          onOpenExpanded={() => setExpandedChangelogOpen(true)}
-        />
-      </section>
+      {(devMode || showChangelogCard) ? (
+        <section className="glass-card">
+          <div className="card-header-row" style={{ marginBottom: '10px' }}>
+            <div>
+              <h2 className="card-title">Novinky &amp; Changelog</h2>
+            </div>
+            {!devMode && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowChangelogCard(false)}
+              >
+                Skrýt
+              </button>
+            )}
+          </div>
+
+          <ChangelogPanel
+            changelog={changelog}
+            releaseNotes={parsedReleaseNotes}
+            newCommits={activeBranchUpdate?.newCommits ?? []}
+            branchLabel={activeBranchUpdate?.branch ?? null}
+            compact
+            onOpenReleaseUrl={onOpenReleaseUrl}
+            onOpenExpanded={() => setExpandedChangelogOpen(true)}
+          />
+        </section>
+      ) : (
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setShowChangelogCard(true)}
+          >
+            Zobrazit novinky / changelog
+          </button>
+        </div>
+      )}
 
       {expandedChangelogOpen && (
         <div

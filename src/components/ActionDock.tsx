@@ -52,7 +52,6 @@ export function ActionDock({
   onToggleLogs,
   onSwitchProfileMode,
   onPlay,
-  onInstall,
   onUpdateBranch,
   onCancelBuild,
   onStopServer,
@@ -215,8 +214,13 @@ export function ActionDock({
             </button>
           </>
         ) : !isReady ? (
-          <button type="button" className="btn-play" onClick={onInstall}>
-            NAINSTALOVAT
+          <button
+            type="button"
+            className="btn-play"
+            disabled
+            title="Nejprve nainstalujte nebo vyberte verzi hry"
+          >
+            HRÁT
           </button>
         ) : updateAvailableBranch ? (
           <>

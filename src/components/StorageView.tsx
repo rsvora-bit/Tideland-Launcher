@@ -411,10 +411,50 @@ export function StorageView({
                     <span>
                       Soubory: {diffReport.fileCountA} → {diffReport.fileCountB}
                     </span>
-                    <span>Přidáno: {diffReport.addedFiles.length}</span>
-                    <span>Odebráno: {diffReport.removedFiles.length}</span>
-                    <span>Změněno: {diffReport.changedFiles.length}</span>
+                    <span className="badge badge-success">+{diffReport.addedFiles.length} přidáno</span>
+                    <span className="badge badge-sea">~{diffReport.changedFiles.length} změněno</span>
+                    <span className="badge">-{diffReport.removedFiles.length} odebráno</span>
                   </div>
+                  {(diffReport.addedFiles.length > 0 || diffReport.changedFiles.length > 0) && (
+                    <div className="list-row-sub" style={{ marginTop: '6px', flexWrap: 'wrap' }}>
+                      {diffReport.addedFiles.slice(0, 4).map((f) => (
+                        <code key={`add-${f}`} className="inline-code-chip">+ {f}</code>
+                      ))}
+                      {diffReport.changedFiles.slice(0, 4).map((f) => (
+                        <code key={`chg-${f}`} className="inline-code-chip">~ {f}</code>
+                      ))}
+                    </div>
+                  )}
+                  {(() => {
+                    const verB = versions.find((v) => v.id === diffReport.idB);
+                    const notes = verB?.releaseNotes ?? '';
+                    const imgMatches = Array.from(
+                      notes.matchAll(/https:\/\/(?:github\.com|raw\.githubusercontent\.com)\/rsvora-bit\/[^\s)"']+\.(?:png|jpe?g|webp)/gi)
+                    ).map((m) => m[0]);
+                    if (imgMatches.length === 0) {
+                      return (
+                        <span className="field-hint" style={{ marginTop: '6px' }}>
+                          Pro toto srovnání není k dispozici náhledový obrázek změn.
+                        </span>
+                      );
+                    }
+                    return (
+                      <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '8px' }}>
+                        {imgMatches.slice(0, 2).map((src) => (
+                          <img
+                            key={src}
+                            src={src}
+                            alt={`Náhled změn ${diffReport.idB}`}
+                            style={{
+                              maxWidth: '280px',
+                              borderRadius: '8px',
+                              border: '1px solid rgba(235, 234, 221, 0.14)',
+                            }}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
