@@ -70,6 +70,10 @@ impl ServerHandle {
     }
 }
 
+const PORT_BIND_ATTEMPTS: u32 = 5;
+const PORT_BIND_PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+const PORT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
+
 #[derive(Clone)]
 struct ServerState {
     canonical_root: Arc<PathBuf>,
@@ -84,6 +88,36 @@ pub enum PathValidation {
     NotFound,
     Forbidden,
     BadRequest,
+}
+
+/// Binds the game port. SO_REUSEADDR lets a loopback bind succeed on macOS even when another
+/// program listens on 0.0.0.0, so a port that answers is treated as occupied first.
+async fn try_bind_local_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    let probe = tokio::time::timeout(PORT_PROBE_TIMEOUT, tokio::net::TcpStream::connect(addr)).await;
+    if matches!(probe, Ok(Ok(_))) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrInUse,
+            "another program is listening on this port",
+        ));
+    }
+    let listener = crate::platform::bind_listener_guarded(addr)?;
+    listener.set_nonblocking(true)?;
+    TcpListener::from_std(listener)
+}
+
+/// A process that is just starting can hold a copy of the previous listener for a moment, until
+/// the system closes it during exec. The short wait covers only that; another program keeps the
+/// port longer and is still reported as PORT_IN_USE.
+async fn bind_local_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    for _ in 1..PORT_BIND_ATTEMPTS {
+        match try_bind_local_listener(addr).await {
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                tokio::time::sleep(PORT_BIND_PAUSE).await;
+            }
+            result => return result,
+        }
+    }
+    try_bind_local_listener(addr).await
 }
 
 pub async fn start_server(
@@ -119,7 +153,7 @@ pub async fn start_server(
     }
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = TcpListener::bind(addr).await.map_err(|err| {
+    let listener = bind_local_listener(addr).await.map_err(|err| {
         if err.kind() == std::io::ErrorKind::AddrInUse {
             AppError::new(
                 "PORT_IN_USE",
@@ -444,9 +478,19 @@ mod tests {
     use tempfile::tempdir;
     use tokio::net::TcpListener;
 
-    async fn find_free_port() -> u16 {
-        let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        l.local_addr().expect("addr").port()
+    /// Ports below the ephemeral ranges of Linux (32768+) and macOS (49152+), so that the
+    /// system never hands them to a parallel test between a release and the next bind.
+    fn find_free_port() -> u16 {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        let base = 21_000 + (std::process::id() % 100) as u16 * 100;
+        (0..100)
+            .map(|_| base + NEXT.fetch_add(1, Ordering::Relaxed) % 100)
+            .find(|port| {
+                crate::platform::bind_listener_guarded(SocketAddr::from(([127, 0, 0, 1], *port)))
+                    .is_ok()
+            })
+            .expect("free port")
     }
 
     #[test]
@@ -506,7 +550,7 @@ mod tests {
         fs::write(dist.join("index.html"), "<html>spa</html>").expect("write");
         fs::write(dist.join("assets").join("tree.glb"), b"glTF").expect("write");
 
-        let port = find_free_port().await;
+        let port = find_free_port();
         let handle = start_server(
             dist.clone(),
             port,
@@ -619,9 +663,9 @@ mod tests {
 
         handle.stop().await;
 
-        // Verify port was truly released immediately after stop()
-        let rebound = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await;
-        assert!(rebound.is_ok(), "Port must be released after server stop");
+        // Binds like a real restart, which tolerates at most 80 ms.
+        let rebound = bind_local_listener(SocketAddr::from(([127, 0, 0, 1], port))).await;
+        assert!(rebound.is_ok(), "Port must be released after server stop: {rebound:?}");
     }
 
     #[tokio::test]
@@ -638,7 +682,7 @@ mod tests {
         let etag_b = compute_etag(&meta, "version:dev-2").expect("etag b");
         assert_ne!(etag_a, etag_b);
 
-        let port = find_free_port().await;
+        let port = find_free_port();
         let handle = start_server(
             dist,
             port,
@@ -695,5 +739,94 @@ mod tests {
         let port = blocker.local_addr().expect("addr").port();
         let res = start_server(dir.path().to_path_buf(), port, "dev".into(), "Dev".into()).await;
         assert_eq!(res.err().map(|e| e.code).as_deref(), Some("PORT_IN_USE"));
+    }
+
+    #[tokio::test]
+    async fn program_on_all_interfaces_reports_port_in_use() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("index.html"), "ok").expect("write");
+        let blocker = TcpListener::bind("0.0.0.0:0").await.expect("bind");
+        let port = blocker.local_addr().expect("addr").port();
+        let res = start_server(dir.path().to_path_buf(), port, "dev".into(), "Dev".into()).await;
+        assert_eq!(res.err().map(|e| e.code).as_deref(), Some("PORT_IN_USE"));
+    }
+
+    #[cfg(unix)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Restart {
+        /// No protection, as before v0.6.0.
+        Plain,
+        /// Spawning and binding exclude each other.
+        Lock,
+        /// What the launcher does.
+        Launcher,
+    }
+
+    /// Restarts a listener while other threads spawn processes. Returns (restarts, busy ports).
+    #[cfg(unix)]
+    fn restart_listener_while_spawning(mode: Restart, port: u16) -> (u32, u32) {
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let bind = || match mode {
+            Restart::Plain => std::net::TcpListener::bind(addr).is_ok(),
+            Restart::Lock => crate::platform::bind_listener_guarded(addr).is_ok(),
+            Restart::Launcher => runtime.block_on(async { bind_local_listener(addr).await.is_ok() }),
+        };
+        let stop = AtomicBool::new(false);
+        let stop = &stop;
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let mut cmd = Command::new("/bin/sleep");
+                        cmd.arg("0.2").stdin(Stdio::null());
+                        let mut children: Vec<_> = (0..8)
+                            .filter_map(|_| match mode {
+                                Restart::Plain => cmd.spawn().ok(),
+                                _ => crate::platform::spawn_guarded(&mut cmd).ok(),
+                            })
+                            .collect();
+                        for child in &mut children {
+                            let _ = child.wait();
+                        }
+                    }
+                });
+            }
+            let (mut restarts, mut busy) = (0, 0);
+            let started = std::time::Instant::now();
+            while started.elapsed() < std::time::Duration::from_secs(4) {
+                restarts += 1;
+                if !bind() {
+                    busy += 1;
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            (restarts, busy)
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawned_processes_never_keep_the_port() {
+        let (restarts, busy) =
+            restart_listener_while_spawning(Restart::Launcher, find_free_port());
+        assert!(restarts > 100, "only {restarts} restarts");
+        assert_eq!(busy, 0, "{busy} of {restarts} restarts found the port busy");
+    }
+
+    /// Evidence, not a gate: shows what each protection contributes.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run with --ignored --nocapture"]
+    fn measure_port_leaks_with_and_without_the_lock() {
+        for mode in [Restart::Plain, Restart::Lock, Restart::Launcher] {
+            let (restarts, busy) = restart_listener_while_spawning(mode, find_free_port());
+            println!("PORT-LEAK {mode:?} restarts={restarts} busy={busy}");
+        }
     }
 }

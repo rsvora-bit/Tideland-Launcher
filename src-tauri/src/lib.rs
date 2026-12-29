@@ -46,10 +46,11 @@ use tauri::{
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex as AsyncMutex;
 use versions::{
-    build_storage_usage_stats, check_free_disk_space_for_build, cleanup_unpinned_versions,
+    build_storage_usage_stats, check_free_disk_space_for_build,
+    cleanup_obsolete_branch_versions, cleanup_unpinned_versions,
     compute_detailed_storage_sizes, create_baseline_manifest, delete_installed_version,
     download_github_release_asset, fetch_github_releases, import_zip_build,
-    list_installed_versions, record_version_play_start, record_version_playtime,
+    list_installed_versions, preview_obsolete_branch_versions, record_version_play_start, record_version_playtime,
     replace_version_dist_preserving_meta, set_version_pinned, update_version_meta,
     verify_version_integrity, CleanupSummary, DetailedStorageSizes, GithubReleaseInfo,
     InstalledVersion, IntegrityReport, StorageUsageStats, VersionSource,
@@ -676,6 +677,7 @@ async fn check_updates_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     force: bool,
+    check_launcher_update: bool,
 ) -> Result<UpdateCheckResult, AppError> {
     let cfg = read_config_clone(&state)?;
     let versions_dir = state.versions_dir();
@@ -689,6 +691,7 @@ async fn check_updates_cmd(
         &installed,
         &state.update_caches,
         force,
+        check_launcher_update,
     )
     .await;
 
@@ -909,15 +912,47 @@ async fn stop_server(
     state: State<'_, AppState>,
 ) -> Result<ServerStatus, AppError> {
     flush_active_play_session(&state, Some(&app));
-    let mut srv_guard = state.server.lock().await;
-    if let Some(handle) = srv_guard.take() {
-        let port = handle.port;
-        handle.stop().await;
-        state.append_log(
-            Some(&app),
-            "info",
-            &format!("Server na portu {port} byl zastaven a port uvolněn."),
-        );
+    {
+        let mut srv_guard = state.server.lock().await;
+        if let Some(handle) = srv_guard.take() {
+            let port = handle.port;
+            handle.stop().await;
+            state.append_log(
+                Some(&app),
+                "info",
+                &format!("Server na portu {port} byl zastaven a port uvolněn."),
+            );
+        }
+    }
+    let cfg = read_config_clone(&state)?;
+    if cfg.may_remove_old_builds() {
+        let versions_dir = state.versions_dir();
+        let preserve_ids = selected_version_ids(&cfg);
+        match tokio::task::spawn_blocking(move || {
+            cleanup_obsolete_branch_versions(&versions_dir, &preserve_ids, None, None)
+        })
+        .await
+        {
+            Ok(Ok(removed)) if removed.deleted_count > 0 => state.append_log(
+                Some(&app),
+                "info",
+                &format!(
+                    "Po zastavení hry odstraněno {} starších nepřipnutých instalací sledovaných větví.",
+                    removed.deleted_count
+                ),
+            ),
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => state.append_log(
+                Some(&app),
+                "warn",
+                &format!("Úklid starších instalací se nezdařil: {}", err.message),
+            ),
+            Err(err) => state.append_log(
+                Some(&app),
+                "warn",
+                &format!("Úklid starších instalací se nezdařil: {err}"),
+            ),
+        }
     }
     Ok(ServerStatus {
         running: false,
@@ -1137,6 +1172,78 @@ async fn update_version_meta_cmd(
         &format!("Upraveny poznámky/název pro verzi {id}."),
     );
     Ok(updated)
+}
+
+fn selected_version_ids(cfg: &LauncherConfig) -> Vec<String> {
+    cfg.active_source
+        .strip_prefix("version:")
+        .map(str::to_string)
+        .into_iter()
+        .collect()
+}
+
+/// Old builds waiting for the first confirmation. Empty when there is nothing to ask about.
+#[tauri::command]
+async fn preview_branch_cleanup_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<InstalledVersion>, AppError> {
+    let cfg = read_config_clone(&state)?;
+    if !cfg.keep_only_latest_per_branch || cfg.branch_cleanup_confirmed {
+        return Ok(Vec::new());
+    }
+    let active_root = {
+        let guard = state.server.lock().await;
+        guard.as_ref().map(|s| s.root_dir.clone())
+    };
+    let versions_dir = state.versions_dir();
+    let preserve_ids = selected_version_ids(&cfg);
+    tokio::task::spawn_blocking(move || {
+        preview_obsolete_branch_versions(&versions_dir, &preserve_ids, active_root.as_deref())
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při hledání starších buildů.", err))?
+}
+
+/// Deletes the builds shown in the dialog and allows the automatic cleanup from now on.
+#[tauri::command]
+async fn confirm_branch_cleanup_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<CleanupSummary, AppError> {
+    let summary = {
+        // Held during the deletion, so no build can start running meanwhile.
+        let guard = state.server.lock().await;
+        let active_root = guard.as_ref().map(|s| s.root_dir.clone());
+        let versions_dir = state.versions_dir();
+        let preserve_ids = selected_version_ids(&read_config_clone(&state)?);
+        tokio::task::spawn_blocking(move || {
+            cleanup_obsolete_branch_versions(
+                &versions_dir,
+                &preserve_ids,
+                active_root.as_deref(),
+                Some(&ids),
+            )
+        })
+        .await
+        .map_err(|err| AppError::io("Chyba při mazání starších buildů.", err))??
+    };
+    let mut cfg = read_config_clone(&state)?;
+    cfg.branch_cleanup_confirmed = true;
+    save_config_atomic(&state.config_path, &cfg)?;
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = cfg;
+    }
+    state.invalidate_storage_cache();
+    state.append_log(
+        Some(&app),
+        "info",
+        &format!(
+            "Po potvrzení odstraněno {} starších buildů (uvolněno {} B).",
+            summary.deleted_count, summary.freed_bytes
+        ),
+    );
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -1422,6 +1529,8 @@ async fn reinstall_version_cmd(
                     None,
                     None,
                     None,
+                    None,
+                    None,
                     temp_ver.checksum_status,
                 );
                 let _ = delete_installed_version(&versions_dir2, &temp_id, None);
@@ -1452,6 +1561,8 @@ async fn reinstall_version_cmd(
                     &id,
                     &source_dist,
                     true,
+                    None,
+                    None,
                     None,
                     None,
                     None,
@@ -1561,7 +1672,7 @@ async fn clear_git_cache_cmd(
                     let mut cmd = std::process::Command::new("git");
                     cmd.arg("-C").arg(&repo).args(["worktree", "prune"]);
                     platform::configure_git_std_command(&mut cmd);
-                    let _ = cmd.output();
+                    let _ = platform::output_guarded(&mut cmd);
                 }
                 Ok(())
             }
@@ -2082,6 +2193,8 @@ async fn import_config_cmd(
     {
         next_cfg.dev_repo_path = current.dev_repo_path.clone();
     }
+    // Consent to delete builds belongs to this library, not to an imported file.
+    next_cfg.branch_cleanup_confirmed = current.branch_cleanup_confirmed;
 
     save_config_atomic(&state.config_path, &next_cfg)?;
     if let Ok(mut guard) = state.config.lock() {
@@ -2273,6 +2386,11 @@ async fn get_hero_backdrop(state: State<'_, AppState>) -> Result<Option<String>,
     })
     .await
     .map_err(|err| AppError::io("Chyba při načítání pozadí.", err))?
+}
+
+#[tauri::command]
+async fn fetch_diff_preview(url: String) -> Result<String, AppError> {
+    versions::fetch_trusted_diff_preview(&url).await
 }
 
 #[tauri::command]
@@ -2507,6 +2625,8 @@ pub fn run() {
             set_version_pinned_cmd,
             update_version_meta_cmd,
             cleanup_unpinned_versions_cmd,
+            preview_branch_cleanup_cmd,
+            confirm_branch_cleanup_cmd,
             fetch_github_releases_cmd,
             download_github_release_cmd,
             delete_version_cmd,
@@ -2536,6 +2656,7 @@ pub fn run() {
             open_folder,
             open_release_url,
             get_hero_backdrop,
+            fetch_diff_preview,
             get_logs,
             clear_logs,
             parse_release_notes,
@@ -2629,6 +2750,10 @@ mod tests {
         .is_ok());
         assert!(validate_open_release_url(
             "https://github.com/rsvora-bit/Tideland-Launcher/releases/latest"
+        )
+        .is_ok());
+        assert!(validate_open_release_url(
+            "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_universal.dmg"
         )
         .is_ok());
         assert!(validate_open_release_url(

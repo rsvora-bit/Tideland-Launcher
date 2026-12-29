@@ -2,20 +2,13 @@ name: macOS build
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/macos-build.yml'
-      - 'src/**'
-      - 'src-tauri/**'
-      - 'package-lock.json'
 
 permissions:
   contents: read
 
 concurrency:
-  # One group per commit, so a new push never cancels a build that is still queued.
-  group: macos-build-${{ github.sha }}
+  # Manual final package builds are kept independent by ref.
+  group: macos-package-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -34,17 +27,19 @@ jobs:
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: npm ci
       - run: npx tsc --noEmit
-      - run: node --experimental-strip-types --test src/utils/benchmarkCompare.test.mjs
+      - run: node --experimental-strip-types --test src/utils/benchmarkCompare.test.mjs src/utils/launcherUpdateCache.test.mjs
       - name: Build frontend
         run: npm run build
       - name: Rust tests without warnings
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
         env:
           RUSTFLAGS: -D warnings
+      - name: Port release under parallel process spawning
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture measure_port_leaks | grep PORT-LEAK
+        env:
+          RUSTFLAGS: -D warnings
       - name: Build universal .app and .dmg
         run: npm run tauri build -- --target universal-apple-darwin
-      - name: Smoke test
-        run: bash scripts/macos-smoke-test.sh "src-tauri/target/universal-apple-darwin/release/bundle/macos/Tideland Launcher.app"
       - name: Collect the .dmg with its checksum
         run: |
           mkdir -p artifacts
@@ -58,3 +53,22 @@ jobs:
           name: tideland-launcher-macos-universal
           path: artifacts/
           if-no-files-found: error
+      - name: Smoke test on Intel
+        run: bash scripts/macos-smoke-test.sh artifacts/*.dmg
+
+  # Separate job: the arm64 queue can be long and must not block the bundle itself.
+  smoke-apple-silicon:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tideland-launcher-macos-universal
+          path: artifacts/
+      - run: cd artifacts && shasum -a 256 -c *.sha256
+      - name: Smoke test on Apple Silicon
+        run: bash scripts/macos-smoke-test.sh artifacts/*.dmg

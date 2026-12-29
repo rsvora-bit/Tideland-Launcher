@@ -1,10 +1,39 @@
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{PoisonError, RwLock};
 
-/// Launcher edition version: `Cargo.toml` on Windows, `tauri.macos.conf.json` on macOS (see `build.rs`).
-pub const LAUNCHER_VERSION: &str = env!("TIDELAND_EDITION_VERSION");
+/// One version for every platform.
+pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// macOS cannot create a socket that is close-on-exec from the start. A process spawned between
+/// `socket()` and `fcntl(FD_CLOEXEC)` inherits the listener and keeps the port busy until it exits.
+/// Spawning holds this lock for reading, creating a listener holds it for writing.
+static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+pub fn spawn_guarded(cmd: &mut Command) -> std::io::Result<Child> {
+    let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
+    cmd.spawn()
+}
+
+pub fn spawn_tokio_guarded(
+    cmd: &mut tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
+    cmd.spawn()
+}
+
+/// Like `Command::output`, but only the spawn itself holds the lock.
+pub fn output_guarded(cmd: &mut Command) -> std::io::Result<Output> {
+    spawn_guarded(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()))?.wait_with_output()
+}
+
+pub fn bind_listener_guarded(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    let _guard = SPAWN_LOCK.write().unwrap_or_else(PoisonError::into_inner);
+    TcpListener::bind(addr)
+}
 
 #[cfg(target_os = "windows")]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -483,7 +512,6 @@ pub mod macos;
 #[cfg(all(test, unix))]
 mod unix_tests {
     use super::*;
-    use std::process::Stdio;
 
     #[test]
     fn kill_process_tree_stops_children_and_grandchildren() {
@@ -495,7 +523,7 @@ mod unix_tests {
             .env("OUT", &pid_file)
             .stdout(Stdio::null());
         configure_hidden_std_command(&mut cmd);
-        let mut child = cmd.spawn().expect("spawn");
+        let mut child = spawn_guarded(&mut cmd).expect("spawn");
 
         let grandchild = (0..100)
             .find_map(|_| {

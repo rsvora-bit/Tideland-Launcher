@@ -4,8 +4,8 @@ Desktopový launcher a testovací nástroj pro hru **[Tideland](https://github.c
 
 | Edice | Systém | Balíčky | Stav |
 | --- | --- | --- | --- |
-| **Windows `v0.5.2`** | Windows 10/11 (x64) | `.exe`, `.msi` | [vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2) |
-| **macOS `v1.0`** | macOS 11 a novější (Apple Silicon i Intel) | `.dmg`, `.app` | hotovo ve zdrojovém kódu, vydání se připravuje |
+| **Windows `v0.6.0`** | Windows 10/11 (x64) | `.exe`, `.msi` | vývojová větev, nevydáno (poslední veřejná verze je [v0.5.2](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2)) |
+| **macOS `v0.6.0`** | macOS 11 a novější (Apple Silicon i Intel) | `.dmg`, `.app` | vývojová větev, nevydáno (první vydání pro macOS) |
 
 Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
 
@@ -26,14 +26,14 @@ Get-FileHash -Algorithm SHA256 .\Tideland.Launcher_0.5.2_x64-setup.exe
 
 Instalátory nejsou digitálně podepsané, takže se může ozvat Windows SmartScreen.
 
-### macOS `v1.0`
+### macOS `v0.6.0`
 
-Balíček `Tideland.Launcher_1.0.0_universal.dmg` se na GitHub Releases objeví s vydáním edice. Do té doby si aplikaci můžeš [sestavit ze zdrojových kódů](#macos).
+Balíček `Tideland.Launcher_0.6.0_universal.dmg` se na GitHub Releases objeví s vydáním edice. Do té doby si aplikaci můžeš [sestavit ze zdrojových kódů](#macos).
 
 1. Ověř kontrolní součet v Terminálu a porovnej ho s obsahem `.sha256`:
 
    ```bash
-   shasum -a 256 ~/Downloads/Tideland.Launcher_1.0.0_universal.dmg
+   shasum -a 256 ~/Downloads/Tideland.Launcher_0.6.0_universal.dmg
    ```
 
 2. Otevři `.dmg` a přetáhni **Tideland Launcher** do složky **Aplikace**.
@@ -41,12 +41,22 @@ Balíček `Tideland.Launcher_1.0.0_universal.dmg` se na GitHub Releases objeví 
 
 ### Git a Node.js
 
-Launcher sestavuje větve hry přímo na tvém počítači a potřebuje k tomu **Git** a **Node.js 20 nebo novější**. Pro spouštění hotových `.zip` buildů nutné nejsou.
+Pro běžné hraní launcher používá ZIP asset vydání hry. Aktuální veřejná vydání Tidelandu ale žádný ZIP asset neobsahují, takže přímé stažení stabilního buildu zatím není k dispozici. Vývojové větve lze sestavit v režimu pro vývojáře pomocí **Gitu** a **Node.js 20 nebo novější**.
 
 | | Windows | macOS |
 | --- | --- | --- |
 | Git | [git-scm.com](https://git-scm.com/) | v Terminálu `xcode-select --install` |
 | Node.js 20+ | [nodejs.org](https://nodejs.org/) | [nodejs.org](https://nodejs.org/), Homebrew, nvm, fnm, Volta, asdf nebo mise |
+
+## Bezpečnost aktualizací
+
+Stažení hry ověřuje SHA-256 z GitHub Releases, pokud jej release poskytuje. ZIP se před instalací kontroluje proti nebezpečným cestám a limitům velikosti. Aktualizace stejné vývojové větve zachová ID spravovaného slotu a nastaví novou verzi i datum commitu. Připnuté verze se nepřepisují. Pokud je zapnuté **Ponechat jen nejnovější build větve**, po úspěšné aktualizaci a po zastavení hry se odstraní starší nepřipnuté buildy téže větve. Aktivní server a aktuálně vybraná verze zůstávají zachované. Před prvním úklidem launcher ukáže seznam buildů s velikostí a zeptá se. Do potvrzení se nová verze instaluje vedle staré. Když je tato volba vypnutá, starší buildy zůstávají v knihovně.
+
+Při každém spuštění se kontrolují aktualizace herních větví a vydání hry. Kontrola vydání samotného launcheru je omezena na jednu za 12 hodin, její oznámení zůstává uložené mezi spuštěními a ruční kontrola je vždy dostupná. Launcher nabídne instalátor odpovídající systému a architektuře. Plně automatická instalace launcheru zůstává vypnutá do nastavení podpisů Tauri Updateru. Vyžaduje soukromý klíč uložený v GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY`, volitelně `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, a odpovídající veřejný klíč v konfiguraci. Soukromý klíč do repozitáře nepatří.
+
+## ZIP assety hry
+
+Pro běžné instalace musí CI repozitáře Tideland připojit ke každému stabilnímu vydání archiv webové distribuce jako `.zip` asset a jeho SHA-256 uvést v GitHub asset digestu nebo přiloženém kontrolním součtu. Launcher umí stahovat vývojové větve jako lokální build, ale tuto cestu ponechává v režimu pro vývojáře.
 
 ## Ukázky rozhraní
 
@@ -155,7 +165,11 @@ npm run tauri:build:mac
 
 `.app` a `.dmg` pro Apple Silicon i Intel najdeš v `src-tauri/target/universal-apple-darwin/release/bundle/`. Hotovou aplikaci ověří `scripts/macos-smoke-test.sh`. Stejný postup spouští workflow [`macos-build.yml`](.github/workflows/macos-build.yml).
 
-Verzi Windows edice určují `package.json`, `src-tauri/Cargo.toml` a `src-tauri/tauri.conf.json`, verzi macOS edice `src-tauri/tauri.macos.conf.json`.
+Windows i macOS mají společnou verzi. Určují ji `package.json`, `src-tauri/Cargo.toml` a `src-tauri/tauri.conf.json`, všechny tři musí být stejné.
+
+### Kontroly v GitHub Actions
+
+Pull request spouští rychlé kontroly na Windows x64 a macOS Intel. Používají cache Node.js a Rustu a ověřují TypeScript, Node testy, frontend a Rust testy se zakázanými warningy. Plné Windows instalátory a univerzální macOS DMG se sestavují ručně přes `workflow_dispatch` až při finálním ověření. macOS balíček navíc projde zátěžovým testem portů a smoke testem na Intel i Apple Silicon. Tím se při každém commitu nespouštějí dva stejné Windows instalátory.
 
 ## Známá omezení
 

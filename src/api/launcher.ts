@@ -65,8 +65,8 @@ export const launcherApi = {
   cancelBuild: () => invoke<void>('cancel_build'),
   listRemoteBranches: () =>
     invoke<RemoteBranchInfo[]>('list_remote_branches_cmd'),
-  checkUpdates: (force: boolean) =>
-    invoke<UpdateCheckResult>('check_updates_cmd', { force }),
+  checkUpdates: (force: boolean, checkLauncherUpdate = true) =>
+    invoke<UpdateCheckResult>('check_updates_cmd', { force, checkLauncherUpdate }),
   buildBranchSnapshot: (branch: string) =>
     invoke<void>('build_branch_snapshot_cmd', { branch }),
   buildTagSnapshot: (tag: string, releaseName: string, releaseNotes: string | null) =>
@@ -81,6 +81,9 @@ export const launcherApi = {
     invoke<InstalledVersion>('set_version_pinned_cmd', { id, pinned }),
   updateVersionMeta: (id: string, customLabel: string | null, note: string | null) =>
     invoke<InstalledVersion>('update_version_meta_cmd', { id, customLabel, note }),
+  previewBranchCleanup: () => invoke<InstalledVersion[]>('preview_branch_cleanup_cmd'),
+  confirmBranchCleanup: (ids: string[]) =>
+    invoke<CleanupSummary>('confirm_branch_cleanup_cmd', { ids }),
   cleanupUnpinnedVersions: () =>
     invoke<CleanupSummary>('cleanup_unpinned_versions_cmd'),
   fetchGithubReleases: () =>
@@ -147,6 +150,7 @@ export const launcherApi = {
   ) => invoke<void>('open_folder', { target }),
   openReleaseUrl: (url: string) => invoke<void>('open_release_url', { url }),
   getHeroBackdrop: () => invoke<string | null>('get_hero_backdrop'),
+  fetchDiffPreview: (url: string) => invoke<string>('fetch_diff_preview', { url }),
   getLogs: () => invoke<LogEntry[]>('get_logs'),
   clearLogs: () => invoke<void>('clear_logs'),
   parseReleaseNotes: (tag: string, body: string) =>

@@ -5,6 +5,7 @@ import type {
   DevRepoStatus,
   LauncherConfig,
   LaunchPreset,
+  LauncherUpdateInfo,
   ProfileMode,
 } from '../types';
 import { browserChoices, isMac, opensPlainWindow } from '../utils/platform';
@@ -18,6 +19,9 @@ interface SettingsViewProps {
   buildRunning: boolean;
   dataDir: string;
   isolatedProfileDir: string;
+  launcherVersion: string;
+  launcherUpdate: LauncherUpdateInfo | null;
+  checkingUpdates: boolean;
   onSaveConfig: (next: LauncherConfig) => Promise<void>;
   onPickDevRepo: () => void;
   onPickCustomBrowser: () => void;
@@ -31,6 +35,7 @@ interface SettingsViewProps {
   onOpenFolder: (
     target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
   ) => void;
+  onCheckUpdates: () => void;
 }
 
 const WINDOW_SIZE_OPTIONS: Array<[BenchmarkWindowSize, string]> = [
@@ -50,6 +55,9 @@ export function SettingsView({
   buildRunning,
   dataDir,
   isolatedProfileDir,
+  launcherVersion,
+  launcherUpdate,
+  checkingUpdates,
   onSaveConfig,
   onPickDevRepo,
   onPickCustomBrowser,
@@ -61,6 +69,7 @@ export function SettingsView({
   onImportConfig,
   onReopenWizard,
   onOpenFolder,
+  onCheckUpdates,
 }: SettingsViewProps) {
   const mac = isMac(browsers);
   const [portInput, setPortInput] = useState(String(config.port));
@@ -387,7 +396,7 @@ export function SettingsView({
             <div>
               <div className="field-label">Ponechat jen nejnovější build pro každou větev</div>
               <span className="field-hint">
-                Při aktualizaci větve automaticky nahradí předchozí nepřipnutý slot téže větve.
+                Po aktualizaci smaže starší nepřipnuté buildy téže větve. Před prvním smazáním se launcher zeptá.
               </span>
             </div>
             <input
@@ -937,6 +946,26 @@ export function SettingsView({
               </div>
             ))}
           </div>
+        )}
+      </section>
+
+      <section className="glass-card">
+        <div className="card-header-row">
+          <div>
+            <h2 className="card-title">Aktualizace launcheru</h2>
+            <span className="field-hint">
+              Nainstalovaná verze {launcherVersion}
+              {launcherUpdate?.updateAvailable ? ` · dostupná ${launcherUpdate.latestTag}` : ''}
+            </span>
+          </div>
+          <button type="button" className="btn" disabled={checkingUpdates} onClick={onCheckUpdates}>
+            {checkingUpdates ? 'Kontroluji…' : 'Zkontrolovat aktualizace'}
+          </button>
+        </div>
+        {launcherUpdate?.updateAvailable && (
+          <p className="field-hint" style={{ marginBottom: 0 }}>
+            {launcherUpdate.releaseNotes.trim().slice(0, 500) || 'Instalační balíček pro toto zařízení je dostupný v horním oznámení.'}
+          </p>
         )}
       </section>
     </>

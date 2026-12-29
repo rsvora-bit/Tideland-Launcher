@@ -54,6 +54,7 @@ export interface LauncherConfig {
   autoCheckIntegrityOnStartup?: boolean;
   autoCleanDebugTarget?: boolean;
   keepOnlyLatestPerBranch?: boolean;
+  branchCleanupConfirmed?: boolean;
   firstRunCompleted?: boolean;
   termsAcceptedVersion?: string | null;
   customDataDir?: string | null;
@@ -178,6 +179,8 @@ export interface LauncherUpdateInfo {
   latestTag: string;
   htmlUrl: string;
   updateAvailable: boolean;
+  releaseNotes: string;
+  installerUrl: string;
 }
 
 export interface UpdateCheckResult {
@@ -189,6 +192,7 @@ export interface UpdateCheckResult {
   releases: GithubReleaseInfo[];
   releasesError: string | null;
   launcherUpdate: LauncherUpdateInfo | null;
+  launcherUpdateChecked: boolean;
 }
 
 export interface CleanupSummary {
