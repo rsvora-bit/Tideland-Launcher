@@ -4,7 +4,7 @@
 
 - Stabilní vydání na domovské obrazovce zobrazí přímé stažení, pokud Tideland release obsahuje ZIP asset.
 - Aktualizace nepřipnuté vývojové instalace používá stejný slot pouze při stejné revizi nebo při zapnuté volbě ponechat nejnovější build větve. Zachovává ID a uživatelská metadata a obnoví zobrazenou verzi i datum commitu.
-- Při zapnuté volbě ponechat nejnovější build větve se po úspěšné aktualizaci uklidí starší nepřipnuté buildy. Připnuté, běžící a aktuálně vybrané instalace zůstanou zachované. Před prvním úklidem launcher ukáže seznam a velikost buildů a počká na potvrzení. Do té doby nic nepřepíše ani nesmaže.
+- Při zapnuté volbě ponechat nejnovější build větve se po úspěšné aktualizaci uklidí starší nepřipnuté buildy. Připnuté, běžící a aktuálně vybrané instalace zůstanou zachované. Před prvním úklidem launcher ukáže seznam a velikost buildů a počká na potvrzení. Do té doby starší buildy nemaže a novou verzi instaluje vedle nich.
 - Výměna distribuce je serializovaná a při chybě během aktivace obnoví předchozí soubory.
 - Slot Diff načítá náhledy bezpečně přes Rust při zachování přísné CSP.
 - Kontrola launcheru vybírá správný instalační asset pro Windows x64 nebo univerzální macOS.
