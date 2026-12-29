@@ -1731,6 +1731,8 @@ pub async fn download_github_release_asset(
         let mut hasher = Sha256::new();
         let mut stream = resp.bytes_stream();
         let mut last_emit = Instant::now() - Duration::from_millis(200);
+    let mut last_downloaded: u64 = 0;
+    let mut ema_speed: Option<f64> = None;
         let mut last_percent: Option<u8> = None;
 
         while let Some(chunk_res) = stream.next().await {
@@ -1755,13 +1757,21 @@ pub async fn download_github_release_asset(
 
             if percent != last_percent || last_emit.elapsed() >= Duration::from_millis(100) {
                 let elapsed_ms = last_emit.elapsed().as_millis() as u64;
+                let delta_bytes = downloaded.saturating_sub(last_downloaded);
                 let speed = if elapsed_ms >= 50 {
-                    Some((downloaded.saturating_mul(1000)) / elapsed_ms.max(1))
+                    let inst = (delta_bytes as f64 * 1000.0) / (elapsed_ms as f64);
+                    let smoothed = match ema_speed {
+                        Some(prev) => prev * 0.7 + inst * 0.3,
+                        None => inst,
+                    };
+                    ema_speed = Some(smoothed);
+                    last_downloaded = downloaded;
+                    last_emit = Instant::now();
+                    Some(smoothed.round() as u64)
                 } else {
-                    None
+                    ema_speed.map(|s| s.round() as u64)
                 };
                 last_percent = percent;
-                last_emit = Instant::now();
                 let _ = app.emit(
                     "download-progress",
                     DownloadProgressEvent {

@@ -109,7 +109,26 @@ pub struct AppState {
 
 impl AppState {
     fn initialize() -> Result<Self, AppError> {
-        let app_data_dir = platform::app_data_root()?;
+        let default_data_dir = platform::app_data_root()?;
+        let default_config_path = default_data_dir.join("config.json");
+        let preloaded = load_config_from_path(&default_config_path);
+
+        let mut custom_dir_warn: Option<String> = None;
+        let app_data_dir = if let Some(ref custom_raw) = preloaded.config.custom_data_dir {
+            match crate::config::validate_custom_data_dir(custom_raw) {
+                Ok(valid_dir) => valid_dir,
+                Err(err) => {
+                    custom_dir_warn = Some(format!(
+                        "Vlastní datová složka '{}' není dostupná ({}), použit výchozí adresář.",
+                        custom_raw, err.message
+                    ));
+                    default_data_dir.clone()
+                }
+            }
+        } else {
+            default_data_dir.clone()
+        };
+
         fs::create_dir_all(&app_data_dir)
             .and_then(|_| fs::create_dir_all(app_data_dir.join("versions")))
             .and_then(|_| fs::create_dir_all(app_data_dir.join("save-backups")))
@@ -120,7 +139,14 @@ impl AppState {
             })?;
 
         let config_path = app_data_dir.join("config.json");
-        let loaded = load_config_from_path(&config_path);
+        let loaded = if app_data_dir == default_data_dir {
+            preloaded
+        } else if config_path.is_file() {
+            load_config_from_path(&config_path)
+        } else {
+            let _ = save_config_atomic(&config_path, &preloaded.config);
+            preloaded
+        };
 
         let mut initial_logs = VecDeque::with_capacity(MAX_LOG_ENTRIES);
         let mut next_id = 1u64;
@@ -135,6 +161,16 @@ impl AppState {
             ),
         });
         next_id += 1;
+
+        if let Some(warn) = custom_dir_warn {
+            initial_logs.push_back(LogEntry {
+                id: next_id,
+                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                level: "warn".to_string(),
+                message: warn,
+            });
+            next_id += 1;
+        }
 
         if let Some(warn) = &loaded.warning {
             initial_logs.push_back(LogEntry {
