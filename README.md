@@ -2,10 +2,34 @@
 
 > **Edice:** Windows 10/11 (`v0.5.2`) · Plánovaná **macOS `v1.0`** edice (arm64/Intel `.dmg`) vychází ze stejného základu `src/` a platformní vrstvy `src-tauri/src/platform.rs`. · [Podmínky použití (`TERMS.md`)](TERMS.md)
 
-## Stažení
-- Instalátory pro Windows (`.exe` / `.msi`) a SHA-256 kontrolní součty jsou dostupné na [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases).
-
 Desktopový launcher a testovací nástroj pro hru **Tideland** (`rsvora-bit/Tideland`) postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
+
+## Stažení (Windows)
+
+**[Stáhnout nejnovější verzi](https://github.com/rsvora-bit/Tideland-Launcher/releases/latest)** pro Windows 10/11 (x64):
+
+- **`-setup.exe`** (doporučeno): běžný instalátor.
+- **`.msi`**: balíček pro Windows Installer.
+
+Ke každému souboru je na stránce vydání i kontrolní součet `.sha256`. Stažený soubor ověříš v PowerShellu a výsledek porovnáš s obsahem `.sha256`:
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\Tideland.Launcher_0.5.2_x64-setup.exe
+```
+
+Instalátory nejsou digitálně podepsané, takže se může ozvat Windows SmartScreen. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
+
+## Ukázky rozhraní
+
+Snímky jsou z verze `v0.5.2`.
+
+| Hlavní obrazovka | Průvodce prvním spuštěním |
+| :---: | :---: |
+| [![Hlavní obrazovka s kanály Main, Dev a Starší verze](./docs/screenshots/home-ready.png)](./docs/screenshots/home-ready.png) | [![Průvodce prvním spuštěním s podmínkami použití](./docs/screenshots/first-run-wizard.png)](./docs/screenshots/first-run-wizard.png) |
+| Výběr kanálu Main / Dev / Starší verze a changelog | Souhlas s podmínkami, pak složka pro data a režim |
+| **Knihovna verzí** | **Úložiště** |
+| [![Knihovna verzí s větvemi, buildy a GitHub Releases](./docs/screenshots/versions-library.png)](./docs/screenshots/versions-library.png) | [![Úložiště s odznaky a porovnáním Slot Diff](./docs/screenshots/storage-view.png)](./docs/screenshots/storage-view.png) |
+| Větve, nainstalované buildy a GitHub Releases | Odznaky Nejnovější / Aktivní / Připnuto a Slot Diff |
 
 > **Poznámka k verzi:** Etapa 1 cílí na **Windows 10/11**. Podpora **macOS** (Apple Silicon i Intel) je připravena v architektuře pro Etapu 2 — viz [docs/ROADMAP.md](docs/ROADMAP.md).
 
