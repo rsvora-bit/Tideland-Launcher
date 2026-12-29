@@ -421,6 +421,8 @@ pub struct DownloadProgressEvent {
     pub percent: Option<u8>,
     #[serde(default)]
     pub speed_bytes_per_sec: Option<u64>,
+    #[serde(default)]
+    pub eta_seconds: Option<u64>,
     pub phase: String, // "downloading" | "extracting" | "done"
 }
 
@@ -2075,6 +2077,15 @@ pub async fn download_github_release_asset(
     }
 
     let total_bytes = resp.content_length();
+    if let Some(raw_expected) = expected_sha256 {
+        if parse_sha256_digest(Some(raw_expected)).is_none() {
+            return Err(AppError::invalid_input(
+                "Neplatný formát SHA-256 kontrolního součtu.",
+                raw_expected.to_string(),
+            ));
+        }
+    }
+
     let tmp_zip = versions_root.join(format!(".tmp-dl-{}.zip", next_unique_tag()));
     let _ = tokio::fs::remove_file(&tmp_zip).await;
 
@@ -2129,6 +2140,12 @@ pub async fn download_github_release_asset(
                     ema_speed.map(|s| s.round() as u64)
                 };
                 last_percent = percent;
+                let eta_seconds = match (total_bytes, speed) {
+                    (Some(tot), Some(spd)) if spd > 0 && tot > downloaded => {
+                        Some((tot - downloaded) / spd)
+                    }
+                    _ => None,
+                };
                 let _ = app.emit(
                     "download-progress",
                     DownloadProgressEvent {
@@ -2138,6 +2155,7 @@ pub async fn download_github_release_asset(
                         total_bytes,
                         percent,
                         speed_bytes_per_sec: speed,
+                        eta_seconds,
                         phase: "downloading".to_string(),
                     },
                 );
@@ -2188,6 +2206,7 @@ pub async fn download_github_release_asset(
             total_bytes,
             percent: Some(100),
             speed_bytes_per_sec: None,
+            eta_seconds: None,
             phase: "extracting".to_string(),
         },
     );
@@ -2245,6 +2264,7 @@ pub async fn download_github_release_asset(
                 total_bytes,
                 percent: Some(100),
                 speed_bytes_per_sec: None,
+                eta_seconds: None,
                 phase: "done".to_string(),
             },
         );

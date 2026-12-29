@@ -182,6 +182,10 @@ export function ActionDock({
                     downloadProgress.speedBytesPerSec
                       ? ` · ${(downloadProgress.speedBytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`
                       : ''
+                  }${
+                    downloadProgress.etaSeconds != null
+                      ? ` · ~${downloadProgress.etaSeconds} s`
+                      : ''
                   }`}
             </span>
           </div>
@@ -218,9 +222,9 @@ export function ActionDock({
             type="button"
             className="btn-play"
             disabled
-            title="Nejprve nainstalujte nebo vyberte verzi hry"
+            title="Nejprve si stáhněte nebo vyberte verzi hry v Knihovně verzí"
           >
-            HRÁT
+            Stáhnout Tideland
           </button>
         ) : updateAvailableBranch ? (
           <>

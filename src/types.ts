@@ -322,6 +322,7 @@ export interface DownloadProgressEvent {
   totalBytes: number | null;
   percent: number | null;
   speedBytesPerSec?: number | null;
+  etaSeconds?: number | null;
   phase: 'downloading' | 'extracting' | 'done' | string;
 }
 

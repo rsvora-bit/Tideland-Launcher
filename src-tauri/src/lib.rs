@@ -1187,7 +1187,7 @@ async fn launch_resolved_game(
         .map(|p| (p.mode, Some(p.id.as_str())))
         .unwrap_or((cfg.profile_mode, None));
 
-    let result = launch_browser_app_with_tracker(
+    let result = match launch_browser_app_with_tracker(
         &state.app_data_dir,
         port,
         cfg.browser_choice,
@@ -1201,7 +1201,16 @@ async fn launch_resolved_game(
             active_pid: state.active_browser_pid.clone(),
             isolated_pids: state.isolated_browser_pids.clone(),
         },
-    )?;
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            let mut srv_guard = state.server.lock().await;
+            if let Some(handle) = srv_guard.take() {
+                handle.stop().await;
+            }
+            return Err(err);
+        }
+    };
 
     if eff_profile_mode != result.profile_mode {
         state.append_log(
