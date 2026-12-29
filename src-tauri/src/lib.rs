@@ -809,7 +809,8 @@ async fn install_signed_launcher_update_cmd(
         },
     );
     #[cfg(target_os = "macos")]
-    app.restart();
+    return app.restart();
+    #[cfg(not(target_os = "macos"))]
     Ok(())
 }
 
