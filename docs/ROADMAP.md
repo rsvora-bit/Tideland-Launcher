@@ -1,27 +1,26 @@
-# Plán dalšího vývoje — Etapa 2 (macOS)
+# Plán vývoje Tideland Launcheru
 
-Tato dokumentace popisuje připravené kroky pro portaci **Tideland Launcheru** na **macOS** bez nutnosti přepisovat jádro aplikace.
+| Edice | Stav |
+| --- | --- |
+| Windows `v0.5.2` (`.exe`, `.msi`) | [vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2) |
+| macOS `v1.0` (`.dmg`, `.app`) | hotovo ve zdrojovém kódu, vydání se připravuje |
 
-## Co je již připraveno z Etapy 1
+## Hotovo v macOS `v1.0`
 
-- Oddělená vrstva OS v `src-tauri/src/platform.rs` obsahující `#[cfg(target_os = "macos")]` rozhraní.
-- Čistý Rust HTTP server (`axum` + `tokio`), správa verzí, bezpečný unzip, zálohy savů i GitHub Releases klient jsou multiplatformní.
-- Spouštění prohlížeče v `browser.rs` odděluje volbu argumentů (`--app=...`, `--user-data-dir=...`, `--disable-frame-rate-limit`) od detekce binárky OS.
+- Data v `~/Library/Application Support/TidelandLauncher`, vlastní složka s kontrolou systémových cest.
+- Chrome, Edge a Brave v režimu `--app` s oddělenými profily, Arc, Safari a výchozí prohlížeč v běžném okně.
+- Hledání Node.js a Gitu i při spuštění z Finderu, které nepředává `PATH` z Terminálu.
+- Ukončení celého stromu procesů buildu přes skupinu procesů (`SIGTERM`, po dvou sekundách `SIGKILL`).
+- Otevírání složek ve Finderu, zástupce `.command` na ploše, ikona v řádku nabídek.
+- Univerzální balíček pro Apple Silicon a Intel s ad-hoc podpisem.
 
-## Úkoly pro Etapu 2 (macOS arm64 / Intel)
+## Zbývá před vydáním macOS `v1.0`
 
-1. **Detekce a spouštění prohlížečů v `platform.rs` a `browser.rs`:**
-   - Google Chrome: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`
-   - Microsoft Edge: `/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge`
-   - Fallback poznámka pro Safari (Safari nepodporuje `--app` bez wrapperu; doporučený prohlížeč zůstane Chrome/Edge).
-   - Volba pro GPU benchmarky na macOS: vedle `--disable-frame-rate-limit` ověřit i chování přepínače `--disable-gpu-vsync` u macOS Chromia (DisplayLink / ProMotion limity).
-2. **Správce souborů a ukládání dat:**
-   - `open_in_file_manager`: implementace přes `open <cesta>` (Finder).
-   - Datový adresář launcheru: `~/Library/Application Support/cz.tideland.launcher/` (vhodné zvážit crate `dirs::data_local_dir()` místo ručního čtení proměnných prostředí napříč OS).
-3. **Dev build (`dev_mode.rs`):**
-   - Spouštění `npm` místo `npm.cmd` (bez Windows `CREATE_NO_WINDOW`).
-   - Správné ukončení stromu procesů při zrušení buildu (`killpg` / signál procesu na macOS).
-4. **Distribuce, DMG a Gatekeeper:**
-   - Sestavení univerzálního balíku (`aarch64-apple-darwin` + `x86_64-apple-darwin`) přes `npx tauri build --target universal-apple-darwin`.
-   - Vlastní ikona `.icns` a pozadí `.dmg` instalátoru.
-   - Poznámka pro uživatele k Apple Gatekeeperu u nepodepsaného `.app` / `.dmg` (případně podpis přes Developer ID + `notarytool` v budoucnu).
+- Ruční test na skutečném Macu: první spuštění přes Gatekeeper, hra v Chromu, sestavení větve, zavření okna, ikona v řádku nabídek a zástupce na ploše.
+- Vydání s tagem `v1.0`, souborem `.dmg` a `.sha256`. **Neoznačovat ho jako „Latest“**, protože Windows `v0.5.2` hledá aktualizace v `releases/latest` a nabídla by uživatelům balíček pro macOS. Novější verze už vybírají jen vydání s instalátorem pro svůj systém.
+
+## Možná později
+
+- Podpis a notarizace přes Apple Developer ID, podpis instalátorů pro Windows.
+- Ověření benchmark přepínačů na displejích ProMotion.
+- Sjednocení čísla verze obou edic při příštím vydání pro Windows.

@@ -19,8 +19,8 @@ Používáním aplikace Tideland Launcher (dále jen „Launcher“) potvrzujete
 - Uživatel je sám zodpovědný za pravidelné zálohování svých savů a důležitých souborů před aktualizací nebo přepínáním verzí.
 
 ## 4. LOKÁLNÍ PROVOZ, SOUBORY A EXTERNÍ NÁSTROJE
-- Launcher vytváří lokální HTTP server na adrese `127.0.0.1` a ukládá data (verze hry, cache, profily prohlížeče, zálohy a logy) do vámi zvolené složky v počítači.
-- Některé funkce mohou vyžadovat nebo spouštět externí nástroje nainstalované ve vašem systému (např. prohlížeč, Git, Node.js/npm) a stahovat soubory z GitHub Releases (`rsvora-bit/Tideland`). Autor nenese odpovědnost za dostupnost, obsah ani změny služeb třetích stran.
+- Launcher vytváří lokální HTTP server na adrese `127.0.0.1` a ukládá data (verze hry, cache, profily prohlížeče, zálohy a logy) do vámi zvolené složky v počítači. Výchozí složka je `%LOCALAPPDATA%\TidelandLauncher` na Windows a `~/Library/Application Support/TidelandLauncher` na macOS.
+- Některé funkce mohou vyžadovat nebo spouštět externí nástroje nainstalované ve vašem systému (např. prohlížeč Chrome, Edge, Brave, Arc nebo Safari, Git, Node.js/npm) a stahovat soubory z GitHub Releases (`rsvora-bit/Tideland`). Autor nenese odpovědnost za dostupnost, obsah ani změny služeb třetích stran.
 - Aplikace neodesílá vaše osobní savy ani obsah disků autorovi. Pokud dobrovolně exportujete a sdílíte diagnostiku nebo logy, doporučujeme si jejich obsah před odesláním zkontrolovat.
 
 ## 5. SOFTWAROVÉ BALÍČKY A OCHRANA PŘED ZÁSAHY
@@ -30,5 +30,5 @@ Používáním aplikace Tideland Launcher (dále jen „Launcher“) potvrzujete
 - Tideland i Tideland Launcher jsou nezávislé projekty a nejsou nijak spojeny se žádnými komerčními společnostmi ani vydavateli jiných her, nejsou jimi podporovány ani schváleny.
 
 ## 7. ZMĚNY PODMÍNEK A UKONČENÍ
-- Autor může tyto podmínky kdykoli aktualizovat (zmna čísla verze). Při zásadní změně si může Launcher vyžádat nový souhlas při dalším spuštění.
+- Autor může tyto podmínky kdykoli aktualizovat (změna čísla verze). Při zásadní změně si může Launcher vyžádat nový souhlas při dalším spuštění.
 - Souhlas můžete kdykoli odvolat ukončením používání a smazáním aplikace i jejích dat.

@@ -1,27 +1,56 @@
-# Tideland Launcher v0.5.2
+# Tideland Launcher
 
-> **Edice:** Windows 10/11 (`v0.5.2`) · Plánovaná **macOS `v1.0`** edice (arm64/Intel `.dmg`) vychází ze stejného základu `src/` a platformní vrstvy `src-tauri/src/platform.rs`. · [Podmínky použití (`TERMS.md`)](TERMS.md)
+Desktopový launcher a testovací nástroj pro hru **[Tideland](https://github.com/rsvora-bit/Tideland)** postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
 
-Desktopový launcher a testovací nástroj pro hru **Tideland** (`rsvora-bit/Tideland`) postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
+| Edice | Systém | Balíčky | Stav |
+| --- | --- | --- | --- |
+| **Windows `v0.5.2`** | Windows 10/11 (x64) | `.exe`, `.msi` | [vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2) |
+| **macOS `v1.0`** | macOS 11 a novější (Apple Silicon i Intel) | `.dmg`, `.app` | hotovo ve zdrojovém kódu, vydání se připravuje |
 
-## Stažení (Windows)
+Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
 
-**[Stáhnout nejnovější verzi](https://github.com/rsvora-bit/Tideland-Launcher/releases/latest)** pro Windows 10/11 (x64):
+## Stažení
 
-- **`-setup.exe`** (doporučeno): běžný instalátor.
-- **`.msi`**: balíček pro Windows Installer.
+Všechny balíčky jsou na stránce [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases). Ke každému patří soubor `.sha256` s kontrolním součtem.
 
-Ke každému souboru je na stránce vydání i kontrolní součet `.sha256`. Stažený soubor ověříš v PowerShellu a výsledek porovnáš s obsahem `.sha256`:
+### Windows `v0.5.2`
+
+- **`Tideland.Launcher_0.5.2_x64-setup.exe`** (doporučeno): běžný instalátor.
+- **`Tideland.Launcher_0.5.2_x64_en-US.msi`**: balíček pro Windows Installer.
+
+Kontrolní součet ověříš v PowerShellu a porovnáš s obsahem `.sha256`:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\Tideland.Launcher_0.5.2_x64-setup.exe
 ```
 
-Instalátory nejsou digitálně podepsané, takže se může ozvat Windows SmartScreen. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
+Instalátory nejsou digitálně podepsané, takže se může ozvat Windows SmartScreen.
+
+### macOS `v1.0`
+
+Balíček `Tideland.Launcher_1.0.0_universal.dmg` se na GitHub Releases objeví s vydáním edice. Do té doby si aplikaci můžeš [sestavit ze zdrojových kódů](#macos).
+
+1. Ověř kontrolní součet v Terminálu a porovnej ho s obsahem `.sha256`:
+
+   ```bash
+   shasum -a 256 ~/Downloads/Tideland.Launcher_1.0.0_universal.dmg
+   ```
+
+2. Otevři `.dmg` a přetáhni **Tideland Launcher** do složky **Aplikace**.
+3. Aplikace není notarizovaná u Applu, proto ji macOS napoprvé zablokuje. Povol ji v **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít**.
+
+### Git a Node.js
+
+Launcher sestavuje větve hry přímo na tvém počítači a potřebuje k tomu **Git** a **Node.js 20 nebo novější**. Pro spouštění hotových `.zip` buildů nutné nejsou.
+
+| | Windows | macOS |
+| --- | --- | --- |
+| Git | [git-scm.com](https://git-scm.com/) | v Terminálu `xcode-select --install` |
+| Node.js 20+ | [nodejs.org](https://nodejs.org/) | [nodejs.org](https://nodejs.org/), Homebrew, nvm, fnm, Volta, asdf nebo mise |
 
 ## Ukázky rozhraní
 
-Snímky jsou z verze `v0.5.2`.
+Snímky jsou z Windows edice `v0.5.2`. Na macOS je rozhraní stejné.
 
 | Hlavní obrazovka | Průvodce prvním spuštěním |
 | :---: | :---: |
@@ -31,28 +60,24 @@ Snímky jsou z verze `v0.5.2`.
 | [![Knihovna verzí s větvemi, buildy a GitHub Releases](./docs/screenshots/versions-library.png)](./docs/screenshots/versions-library.png) | [![Úložiště s odznaky a porovnáním Slot Diff](./docs/screenshots/storage-view.png)](./docs/screenshots/storage-view.png) |
 | Větve, nainstalované buildy a GitHub Releases | Odznaky Nejnovější / Aktivní / Připnuto a Slot Diff |
 
-> **Poznámka k verzi:** Etapa 1 cílí na **Windows 10/11**. Podpora **macOS** (Apple Silicon i Intel) je připravena v architektuře pro Etapu 2 — viz [docs/ROADMAP.md](docs/ROADMAP.md).
-
 ## Proč launcher hru nevkládá do vlastního okna
 
 WebGL2 hry náročné na GPU (kompilace shaderů, Pointer Lock, vysoké FPS pro benchmarky) se v desktopových WebView někdy chovají jinak než v běžném prohlížeči. Tideland Launcher proto:
 
 1. Spravuje interní buildy větví (`main` / `dev/*`), lokální dev repozitář i importované `.zip` / GitHub Releases balíky.
 2. Spouští rychlý paralelní HTTP server (`axum` + `tokio`) výhradně na `127.0.0.1:<port>` s `ETag` / `If-None-Match` (`304`) revalidací assetů, aby při přepínání verzí nikdy nezůstávaly staré `.glb` / `.webp` modely v cache prohlížeče.
-3. Otevírá hru v systémovém **Google Chrome** (nebo **Microsoft Edge**) v bezrámečkovém režimu `--app=http://127.0.0.1:<port>/`.
+3. Otevírá hru v prohlížeči **Google Chrome** nebo **Microsoft Edge** (na macOS také **Brave**) v samostatném okně `--app=http://127.0.0.1:<port>/`.
 
-## Funkce v0.3.0
+## Funkce
 
 - **Jasný Update Flow & 4fázový progress s ETA:** krok `1/4 → 4/4`, odhad zbývajícího času, automatická aktivace nově sestaveného slotu.
 - **Záložka Úložiště & Integrita:** rozpis místa v MB/GB, volné místo na disku, `manifest.json` (SHA-256), ověření souborů, reinstalace, odinstalace a čištění `git-cache`.
 - **Knihovna verzí & Profily:** pojmenované izolované profily prohlížeče, vlastní port a profil na slot, vlastní názvy, poznámky, vyhledávání, filtry a sledování herního času.
 - **Benchmarky (A/B + historie):** porovnání dvou JSON exportů výkonu, ukládání běhů a SVG trendový graf FPS.
-- **Desktop Polish:** Single Instance (`--launch=...`), System Tray, systémové notifikace, zástupce na plochu, export/import konfigurace a klávesové zkratky (`Ctrl+L`, `F5`, `Ctrl+Enter`).
-
+- **Integrace do systému:** jediná běžící instance, ikona v oznamovací oblasti nebo řádku nabídek, notifikace, zástupce na plochu, export/import konfigurace a klávesové zkratky (`Ctrl+L`, `F5`, `Ctrl+Enter`; na macOS `⌘L` a `⌘Enter`).
 - **Automatická ochrana portu & `Host` validace:** lokální server běží uvnitř procesu launcheru, při zavření vždy okamžitě uvolní port, přijímá pouze lokální `Host` hlavičku (`127.0.0.1:<port>` / `localhost:<port>`) a míchá ID aktivní verze do `ETag`.
 - **Odolné git a síťové operace:** skryté spouštění příkazů bez interaktivní výzvy (`GIT_TERMINAL_PROMPT=0`), pevné timeouty i lossy UTF-8 čtení logů buildu.
-
-- **Multi-branch buildy v interní `git-cache/`:** stahování a čisté sestavení větví `main` i `dev/*` ve vlastní složce `%LOCALAPPDATA%\TidelandLauncher\git-cache\`, bez jakéhokoli zásahu do tvého pracovního repozitáře `Tideland`.
+- **Multi-branch buildy v interní `git-cache/`:** stahování a čisté sestavení větví `main` i `dev/*` ve vlastní [datové složce](#kde-jsou-data), bez jakéhokoli zásahu do tvého pracovního repozitáře `Tideland`.
 - **Jednoklikové Aktualizovat & porovnání commitů:** porovnání sledovaných větví s nainstalovanými sloty, zobrazení nových commitů (`+N`), volitelný stav GitHub CI checků a tichá kontrola nových vydání `Tideland-Launcher`.
 - **Více verzí vedle sebe, připnutí (`pinned`) a čištění:** rychlé přepínání slotů na Hlavní obrazovce, ochrana proti nekompatibilním savům (volitelně **Oddělený port kanálů** `main` vs. `dev`) a úklid nepřipnutých buildů.
 - **Changelog 2.0:** bezpečný strukturovaný parser (`Přidáno`, `Opravy`, `Změny`, `Výkon`), inline čipy kódu, bezpečné odkazy na `rsvora-bit/Tideland`, přepínání mezi `Changelog`, `Release notes` a `Nové commity`, plus rozšířené zobrazení.
@@ -60,28 +85,82 @@ WebGL2 hry náročné na GPU (kompilace shaderů, Pointer Lock, vysoké FPS pro 
 - **Benchmark volby prohlížeče:** samostatné přepínače `--disable-frame-rate-limit`, `--disable-gpu-vsync` a volba rozlišení okna (`1280×720`, `1600×900`, `1920×1080`, `Maximalizované`).
 - **Knihovna verzí & Savy:** import lokálních `.zip` archivů (s ochranou proti *zip-slip*), GitHub Releases náhled, správa `.json` záloh savů a pomocník exportu pro v0.20 (s poznámkou o vestavěném Export/Import `.json` ve hře od v0.21+).
 
-## Požadavky (Windows)
+## Kde jsou data
 
-- **Windows 10 / 11 (x64)**
-- **WebView2 Runtime** (součást Windows 11, případně Microsoft Evergreen WebView2)
-- **Google Chrome** nebo **Microsoft Edge** (případně vlastní `.exe` v Nastavení)
-- **Git** a **Node.js 20+** (pro lokální buildy větví nebo dev repozitáře)
-- Pro sestavení launcheru ze zdrojových kódů: Node.js, Rust (`x86_64-pc-windows-msvc`), MSVC Build Tools a Windows SDK.
+| Systém | Výchozí složka |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\TidelandLauncher` |
+| macOS | `~/Library/Application Support/TidelandLauncher` |
+
+Jinou složku si můžeš vybrat v průvodci prvním spuštěním. Kořen disku ani systémové složky launcher nepovolí. Když vlastní složka není dostupná, použije se výchozí a v logu je varování.
+
+## Prohlížeče
+
+| Prohlížeč | Windows | macOS | Vlastní okno `--app` a oddělený profil |
+| --- | :---: | :---: | :---: |
+| Google Chrome, Microsoft Edge | ano | ano | ano |
+| Brave | jako vlastní `.exe` | ano | ano |
+| Arc, Safari | ne | ano | ne, hra se otevře v běžném okně |
+| Vlastní | `.exe` | `.app` | jen prohlížeče postavené na Chromiu |
+
+Volba **Auto** bere první nalezený: Chrome, Edge a na macOS dále Brave, Arc, Safari a výchozí prohlížeč. Okna s odděleným profilem se na macOS zavřou spolu s launcherem. Prohlížeče s tvým běžným profilem launcher nezavírá.
+
+## Příkazová řádka
+
+| Přepínač | Co dělá |
+| --- | --- |
+| `--launch=version:<id>` nebo `--launch=dev` | vybere build a spustí hru |
+| `--preset=<id>` | použije uloženou předvolbu |
+| `--serve-only` | spustí jen server a vypíše JSON s portem, adresou a PID |
+
+Na macOS je program uvnitř aplikace:
+
+```bash
+"/Applications/Tideland Launcher.app/Contents/MacOS/tideland-launcher" --serve-only --launch=version:<id>
+```
+
+Návratové kódy pro `--serve-only`: `10` obsazený port (ve Windows `v0.5.2` ještě `1`), `11` nesouhlasí kontrolní součet, `12` selhal build, `2` neplatný vstup, `1` jiná chyba.
+
+## Požadavky
+
+- **Windows 10/11 (x64)** s WebView2 Runtime (součást Windows 11), nebo **macOS 11 a novější**
+- podporovaný [prohlížeč](#prohlížeče)
+- [Git a Node.js 20+](#git-a-nodejs) pro sestavování větví
 
 ## Vývoj a sestavení ze zdrojových kódů
 
+Potřebuješ Node.js 20+ a Rust. Na Windows navíc MSVC Build Tools a Windows SDK, na macOS Xcode Command Line Tools.
+
+### Windows
+
 ```powershell
-npm.cmd install
+npm.cmd ci
 npx tsc --noEmit
-npm.cmd run build
 cargo test --manifest-path src-tauri/Cargo.toml
-npx tauri build
+npm.cmd run tauri build
 ```
 
-Výstupní instalátory po `npx tauri build` najdeš v `src-tauri/target/release/bundle/`.
+Instalátory najdeš v `src-tauri/target/release/bundle/`.
+
+### macOS
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm ci
+npx tsc --noEmit
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run tauri:build:mac
+```
+
+`.app` a `.dmg` pro Apple Silicon i Intel najdeš v `src-tauri/target/universal-apple-darwin/release/bundle/`. Hotovou aplikaci ověří `scripts/macos-smoke-test.sh`. Stejný postup spouští workflow [`macos-build.yml`](.github/workflows/macos-build.yml).
+
+Verzi Windows edice určují `package.json`, `src-tauri/Cargo.toml` a `src-tauri/tauri.conf.json`, verzi macOS edice `src-tauri/tauri.macos.conf.json`.
 
 ## Známá omezení
 
-- **macOS (Etapa 2):** rozhraní v `platform.rs` je připraveno, vlastní macOS build a `.dmg` jsou plánovány v Etapě 2 ([docs/ROADMAP.md](docs/ROADMAP.md)).
-- **Nepodepsaná binárka:** lokálně sestavené `.exe` a instalátory nemají komerční podpis kódu (*Code Signing*).
-- **Benchmark flagy Chromu:** pokud už běží jiná instance Chromu bez odděleného profilu, Chrome může přepínače `--disable-frame-rate-limit` / `--disable-gpu-vsync` / `--window-size` ignorovat.
+- **Podpis:** instalátory pro Windows nejsou podepsané, aplikace pro macOS má jen ad-hoc podpis bez notarizace.
+- **Arc a Safari:** neumí `--app`, oddělený profil ani benchmark přepínače. Savy zůstávají v profilu prohlížeče.
+- **Benchmark přepínače:** pokud už běží Chrome bez odděleného profilu, může `--disable-frame-rate-limit`, `--disable-gpu-vsync` a `--window-size` ignorovat.
+
+Další plány jsou v [docs/ROADMAP.md](docs/ROADMAP.md).
