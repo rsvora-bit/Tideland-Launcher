@@ -14,7 +14,7 @@ Create and push a stable `vX.Y.Z` tag only after the matching package, Cargo, an
 
 The static manifest serves `windows-x86_64`, `darwin-aarch64`, and `darwin-x86_64`. The Windows updater currently points to the signed NSIS installer. MSI installers remain available as manual downloads. Windows users with an MSI installation should use the matching MSI from the release page to avoid installing a second copy.
 
-Version 0.6.0 predates this updater and cannot update itself. Users on 0.6.0 must install the first updater-capable version manually. macOS updater replacement requires the app to be installed in a writable location such as `/Applications`; launching from the mounted DMG or a translocated location can prevent replacement. If replacement fails, move the app to Applications and retry, or use the signed DMG manually.
+The published v0.5.2 predates this updater and must be upgraded manually. Development builds created with the no-updater configuration also require manual installation of an updater-capable release. macOS updater replacement requires the app to be installed in a writable location such as `/Applications`; launching from the mounted DMG or a translocated location can prevent replacement. If replacement fails, move the app to Applications and retry, or use the signed DMG manually.
 
 ## Local checks
 
