@@ -1,4 +1,4 @@
-# Tideland Launcher v0.4.0
+# Tideland Launcher v0.5.0
 
 Desktopový launcher a testovací nástroj pro hru **Tideland** (`rsvora-bit/Tideland`) postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
 

@@ -55,6 +55,10 @@ type PendingConfirm =
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [snapshot, setSnapshot] = useState<LauncherSnapshot | null>(null);
+  const configRef = useRef<LauncherConfig | null>(null);
+  useEffect(() => {
+    configRef.current = snapshot?.config ?? null;
+  }, [snapshot?.config]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -215,9 +219,12 @@ export function App() {
         } else {
           setBuildStatus(null);
           if (ev.success && ev.installedVersionId) {
+            const autoAct = configRef.current?.autoActivateUpdatedBuild ?? true;
             setBanner({
               kind: 'success',
-              text: `Aktualizováno na ${ev.installedVersionName ?? ev.installedVersionId} — připraveno ke hře`,
+              text: autoAct
+                ? `Aktualizováno na ${ev.installedVersionName ?? ev.installedVersionId} — připraveno ke hře`
+                : `Sestaveno: ${ev.installedVersionName ?? ev.installedVersionId}`,
             });
           } else {
             setBanner({
@@ -1092,7 +1099,14 @@ export function App() {
               );
               if (!av?.branch) return null;
               const u = updates?.branchUpdates.find((b) => b.branch === av.branch);
-              return u?.updateAvailable ? u.branch : null;
+              if (!u) return null;
+              const isAhead =
+                u.updateAvailable ||
+                (Boolean(av.commitSha) &&
+                  Boolean(u.remoteSha) &&
+                  !u.remoteSha.startsWith(av.commitSha!) &&
+                  !av.commitSha!.startsWith(u.remoteSha));
+              return isAhead ? u.branch : null;
             })()
           }
           buildRunning={buildRunning}

@@ -247,6 +247,20 @@ export function BenchmarksView({ savedRuns, onRefresh, onError }: BenchmarksView
                   <div className="list-row-actions">
                     <button
                       type="button"
+                      className="btn"
+                      onClick={() => setRunA({ name: run.label, data: run.data })}
+                    >
+                      Porovnat jako A
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setRunB({ name: run.label, data: run.data })}
+                    >
+                      Porovnat jako B
+                    </button>
+                    <button
+                      type="button"
                       className="btn btn-danger"
                       onClick={() => void handleDeleteSaved(run.id)}
                     >

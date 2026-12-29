@@ -345,6 +345,38 @@ export function SettingsView({
             </div>
           </div>
 
+          <div className="toggle-row" style={{ marginTop: '12px' }}>
+            <div>
+              <div className="field-label">Kontrola integrity aktivního buildu při startu</div>
+              <span className="field-hint">
+                Tiše upozorní, pokud aktivní slot postrádá soubory nebo má poškozený manifest.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Kontrola integrity aktivního buildu při startu"
+              className="toggle-checkbox"
+              checked={config.autoCheckIntegrityOnStartup ?? false}
+              onChange={(e) => commitConfig({ autoCheckIntegrityOnStartup: e.target.checked })}
+            />
+          </div>
+
+          <div className="toggle-row" style={{ marginTop: '12px' }}>
+            <div>
+              <div className="field-label">Automaticky uklízet src-tauri\target\debug</div>
+              <span className="field-hint">
+                Ušetří místo na disku po testech, ale příští cargo test bude pomalejší.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Automaticky uklízet target debug"
+              className="toggle-checkbox"
+              checked={config.autoCleanDebugTarget ?? false}
+              onChange={(e) => commitConfig({ autoCleanDebugTarget: e.target.checked })}
+            />
+          </div>
+
           {!config.friendMode && (
             <p className="field-hint" style={{ marginTop: '12px', marginBottom: 0 }}>
               Klávesové zkratky: <code>Ctrl+L</code> Logy · <code>F5</code> Zkontrolovat aktualizace ·{' '}

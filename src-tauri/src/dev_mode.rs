@@ -47,6 +47,8 @@ pub struct BuildStatusEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_total_sec: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed_version_id: Option<String>,
@@ -75,6 +77,7 @@ impl BuildStatusEvent {
             estimated_total_sec: None,
             installed_version_id: None,
             installed_version_name: None,
+            percent: None,
         }
     }
 }
@@ -293,6 +296,7 @@ pub async fn start_dev_build(
             step: Some(1),
             total_steps: Some(1),
             phase: Some("build".to_string()),
+            percent: None,
             started_at_ms: Some(started_ms),
             estimated_total_sec: None,
             installed_version_id: None,

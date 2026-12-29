@@ -49,6 +49,8 @@ export interface LauncherConfig {
   launchPresets?: LaunchPreset[];
   autoBackupReminderOnSwitch?: boolean;
   diskLimitGb?: number | null;
+  autoCheckIntegrityOnStartup?: boolean;
+  autoCleanDebugTarget?: boolean;
 }
 
 export interface LaunchPreset {
@@ -289,6 +291,7 @@ export interface BuildStatusEvent {
   phase?: 'git' | 'deps' | 'build' | 'install' | string;
   startedAtMs?: number;
   estimatedTotalSec?: number;
+  percent?: number | null;
   installedVersionId?: string;
   installedVersionName?: string;
 }
@@ -299,6 +302,7 @@ export interface DownloadProgressEvent {
   downloadedBytes: number;
   totalBytes: number | null;
   percent: number | null;
+  speedBytesPerSec?: number | null;
   phase: 'downloading' | 'extracting' | 'done' | string;
 }
 

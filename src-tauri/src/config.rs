@@ -108,6 +108,10 @@ pub struct LauncherConfig {
     pub auto_backup_reminder_on_switch: bool,
     #[serde(default)]
     pub disk_limit_gb: Option<u32>,
+    #[serde(default)]
+    pub auto_check_integrity_on_startup: bool,
+    #[serde(default)]
+    pub auto_clean_debug_target: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -203,6 +207,8 @@ impl Default for LauncherConfig {
             launch_presets: Vec::new(),
             auto_backup_reminder_on_switch: true,
             disk_limit_gb: None,
+            auto_check_integrity_on_startup: false,
+            auto_clean_debug_target: false,
         }
     }
 }
@@ -596,6 +602,8 @@ mod tests {
             launch_presets: Vec::new(),
             auto_backup_reminder_on_switch: true,
             disk_limit_gb: None,
+            auto_check_integrity_on_startup: false,
+            auto_clean_debug_target: false,
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");

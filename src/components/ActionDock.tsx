@@ -169,7 +169,11 @@ export function ActionDock({
               {downloadProgress.phase === 'extracting'
                 ? `Rozbaluji ${downloadProgress.tagName}…`
                 : `Stahuji ${downloadProgress.tagName}${
-                    downloadProgress.percent !== null ? ` (${downloadProgress.percent} %)` : ''
+                    downloadProgress.percent !== null ? ` — ${downloadProgress.percent} %` : ''
+                  }${
+                    downloadProgress.speedBytesPerSec
+                      ? ` · ${(downloadProgress.speedBytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`
+                      : ''
                   }`}
             </span>
           </div>

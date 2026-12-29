@@ -2261,18 +2261,84 @@ pub fn run() {
             }
             let _ = tray_builder.build(app);
 
-            if let Some(launch_arg) = std::env::args().find_map(|a| a.strip_prefix("--launch=").map(str::to_string)) {
+            let args: Vec<String> = std::env::args().collect();
+            let preset_arg = args.iter().find_map(|a| a.strip_prefix("--preset=").map(str::to_string));
+            let launch_arg = args.iter().find_map(|a| a.strip_prefix("--launch=").map(str::to_string));
+            let serve_only = args.iter().any(|a| a == "--serve-only");
+
+            if preset_arg.is_some() || launch_arg.is_some() || serve_only {
                 let app_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let st = app_handle.state::<AppState>();
-                    if let Ok(mut cfg) = read_config_clone(&st) {
-                        if let Some(valid) = validate_launch_target(&launch_arg, cfg.friend_mode) {
+                    let Ok(mut cfg) = read_config_clone(&st) else {
+                        if serve_only {
+                            std::process::exit(1);
+                        }
+                        return;
+                    };
+
+                    if let Some(pid) = preset_arg {
+                        if let Some(preset) = cfg.launch_presets.iter().find(|p| p.id == pid).cloned() {
+                            cfg.port = preset.port;
+                            cfg.default_profile_id = preset.profile_id.clone();
+                            cfg.profile_mode = if preset.profile_id == "system" {
+                                crate::config::ProfileMode::System
+                            } else {
+                                crate::config::ProfileMode::Isolated
+                            };
+                            cfg.benchmark_unbounded_fps = preset.benchmark_unbounded_fps;
+                            cfg.benchmark_disable_vsync = preset.benchmark_disable_vsync;
+                            cfg.benchmark_window_size = preset.benchmark_window_size;
+                            cfg.friend_mode = preset.friend_mode;
+                            cfg.developer_mode = preset.developer_mode;
+                            let _ = save_config_atomic(&st.config_path, &cfg);
+                            if let Ok(mut g) = st.config.lock() {
+                                *g = cfg.clone();
+                            }
+                        } else if serve_only {
+                            eprintln!("INVALID_INPUT: Preset '{pid}' nebyl nalezen.");
+                            std::process::exit(2);
+                        }
+                    }
+
+                    if let Some(target) = launch_arg {
+                        if let Some(valid) = validate_launch_target(&target, cfg.friend_mode) {
                             cfg.active_source = valid;
                             let _ = save_config_atomic(&st.config_path, &cfg);
                             if let Ok(mut g) = st.config.lock() {
                                 *g = cfg.clone();
                             }
-                            let _ = launch_resolved_game(&app_handle, &st, &cfg).await;
+                            if !serve_only {
+                                let _ = launch_resolved_game(&app_handle, &st, &cfg).await;
+                            }
+                        } else if serve_only {
+                            eprintln!("INVALID_INPUT: Neplatný cíl --launch={target}");
+                            std::process::exit(2);
+                        }
+                    }
+
+                    if serve_only {
+                        match ensure_server_running_inner(&app_handle, &st, &cfg).await {
+                            Ok((srv, _port)) => {
+                                let payload = serde_json::json!({
+                                    "port": srv.port,
+                                    "url": srv.url,
+                                    "pid": std::process::id(),
+                                    "sourceId": srv.source_id,
+                                });
+                                println!("{payload}");
+                            }
+                            Err(err) => {
+                                eprintln!("{}: {}", err.code, err.message);
+                                let code = match err.code.as_str() {
+                                    "PORT_IN_USE" => 10,
+                                    "CHECKSUM_MISMATCH" => 11,
+                                    "BUILD_FAILED" => 12,
+                                    "INVALID_INPUT" => 2,
+                                    _ => 1,
+                                };
+                                std::process::exit(code);
+                            }
                         }
                     }
                 });

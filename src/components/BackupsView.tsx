@@ -32,6 +32,7 @@ export function BackupsView({
   const [copied, setCopied] = useState(false);
   const [editingLabelId, setEditingLabelId] = useState<string | null>(null);
   const [labelDraft, setLabelDraft] = useState('');
+  const [filterText, setFilterText] = useState('');
 
   const backupsDirDisplay = dataDir
     ? `${dataDir}${dataDir.includes('/') ? '/' : '\\'}save-backups`
@@ -118,8 +119,28 @@ export function BackupsView({
             </span>
           </div>
         ) : (
+          <>
+          <div style={{ marginBottom: '10px' }}>
+            <input
+              type="text"
+              className="input"
+              placeholder="Filtrovat podle názvu, štítku nebo verze (např. v20)…"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+            />
+          </div>
           <div className="item-list">
-            {backups.map((item) => (
+            {backups
+              .filter((item) => {
+                const q = filterText.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  item.fileName.toLowerCase().includes(q) ||
+                  (item.label ?? '').toLowerCase().includes(q) ||
+                  (item.metadata.saveVersion !== null && `v${item.metadata.saveVersion}`.includes(q))
+                );
+              })
+              .map((item) => (
               <div key={item.id} className="list-row">
                 <div className="list-row-main">
                   <div className="list-row-title">
@@ -208,6 +229,7 @@ export function BackupsView({
               </div>
             ))}
           </div>
+          </>
         )}
       </section>
     </>

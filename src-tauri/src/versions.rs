@@ -222,6 +222,8 @@ pub struct DownloadProgressEvent {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub percent: Option<u8>,
+    #[serde(default)]
+    pub speed_bytes_per_sec: Option<u64>,
     pub phase: String, // "downloading" | "extracting" | "done"
 }
 
@@ -1752,6 +1754,12 @@ pub async fn download_github_release_asset(
                 .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
 
             if percent != last_percent || last_emit.elapsed() >= Duration::from_millis(100) {
+                let elapsed_ms = last_emit.elapsed().as_millis() as u64;
+                let speed = if elapsed_ms >= 50 {
+                    Some((downloaded.saturating_mul(1000)) / elapsed_ms.max(1))
+                } else {
+                    None
+                };
                 last_percent = percent;
                 last_emit = Instant::now();
                 let _ = app.emit(
@@ -1762,6 +1770,7 @@ pub async fn download_github_release_asset(
                         downloaded_bytes: downloaded,
                         total_bytes,
                         percent,
+                        speed_bytes_per_sec: speed,
                         phase: "downloading".to_string(),
                     },
                 );
@@ -1811,6 +1820,7 @@ pub async fn download_github_release_asset(
             downloaded_bytes,
             total_bytes,
             percent: Some(100),
+            speed_bytes_per_sec: None,
             phase: "extracting".to_string(),
         },
     );
@@ -1867,6 +1877,7 @@ pub async fn download_github_release_asset(
                 downloaded_bytes,
                 total_bytes,
                 percent: Some(100),
+                speed_bytes_per_sec: None,
                 phase: "done".to_string(),
             },
         );

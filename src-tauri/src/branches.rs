@@ -952,6 +952,13 @@ fn emit_branch_step(
             estimated_total_sec: Some(estimated_total_sec),
             installed_version_id: None,
             installed_version_name: None,
+            percent: match step {
+                1 => Some(15),
+                2 => Some(45),
+                3 => Some(75),
+                4 => Some(95),
+                _ => None,
+            },
         },
     );
 }
@@ -1103,6 +1110,7 @@ pub async fn start_branch_snapshot_build(
                         estimated_total_sec: Some(estimated_total_sec),
                         installed_version_id: Some(installed.id.clone()),
                         installed_version_name: Some(installed.name.clone()),
+                        percent: Some(100),
                     },
                 );
             }
@@ -1415,6 +1423,7 @@ pub async fn start_tag_snapshot_build(
                         estimated_total_sec: Some(estimated_total_sec),
                         installed_version_id: Some(installed.id),
                         installed_version_name: Some(installed.name),
+                        percent: Some(100),
                     },
                 );
             }
@@ -1665,13 +1674,77 @@ async fn execute_branch_build_pipeline(
             }
         }
 
+pub fn extract_semver_from_text(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    for i in 0..bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            continue;
+        }
+        if i > 0 && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.') {
+            continue;
+        }
+        let rest = &input[i..];
+        let mut parts = rest.splitn(4, '.');
+        let major = parts.next()?;
+        let minor = parts.next()?;
+        let patch_raw = parts.next()?;
+        let patch: String = patch_raw.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !major.is_empty()
+            && major.chars().all(|c| c.is_ascii_digit())
+            && !minor.is_empty()
+            && minor.chars().all(|c| c.is_ascii_digit())
+            && !patch.is_empty()
+        {
+            return Some(format!("{major}.{minor}.{patch}"));
+        }
+    }
+    None
+}
+
+pub fn resolve_branch_version_label(
+    branch: &str,
+    pkg_version: Option<&str>,
+    changelog_snapshot: Option<&str>,
+) -> String {
+    let mut best: Option<(u64, u64, u64, String)> = None;
+    let mut consider = |candidate: Option<String>| {
+        if let Some(s) = candidate {
+            if let Some(ver) = extract_semver_from_text(&s) {
+                let nums: Vec<u64> = ver.split('.').filter_map(|p| p.parse::<u64>().ok()).collect();
+                if nums.len() == 3 {
+                    let (a, b, c) = (nums[0], nums[1], nums[2]);
+                    if best.as_ref().map(|(ba, bb, bc, _)| (a, b, c) > (*ba, *bb, *bc)).unwrap_or(true) {
+                        best = Some((a, b, c, ver));
+                    }
+                }
+            }
+        }
+    };
+
+    consider(pkg_version.map(|s| s.to_string()));
+    consider(extract_semver_from_text(branch));
+    if let Some(snap) = changelog_snapshot {
+        if let Some(first_line) = snap.lines().find(|l| l.trim_start().starts_with('#')) {
+            consider(Some(first_line.to_string()));
+        }
+    }
+
+    best.map(|(_, _, _, v)| v)
+        .or_else(|| pkg_version.map(|s| s.to_string()))
+        .unwrap_or_else(|| branch.to_string())
+}
+
         let short_sha: String = sha.chars().take(7).collect();
         let display_name = if branch_owned == "main" {
             format!("Main ({short_sha})")
         } else {
             format!("{} ({short_sha})", branch_owned)
         };
-        let version_label = pkg_version.unwrap_or_else(|| branch_owned.clone());
+        let version_label = resolve_branch_version_label(
+            &branch_owned,
+            pkg_version.as_deref(),
+            changelog_snapshot.as_deref(),
+        );
         let id_hint = format!("{}-{short_sha}", branch_owned.replace('/', "-"));
 
         install_dist_dir_as_version(
