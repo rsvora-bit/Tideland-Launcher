@@ -5,7 +5,7 @@ Desktopový launcher a testovací nástroj pro hru **[Tideland](https://github.c
 | Edice | Systém | Balíčky | Stav |
 | --- | --- | --- | --- |
 | **Windows `v0.6.0`** | Windows 10/11 (x64) | `.exe`, `.msi` | vývojová větev, nevydáno (poslední veřejná verze je [v0.5.2](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2)) |
-| **macOS `v1.0`** | macOS 11 a novější (Apple Silicon i Intel) | `.dmg`, `.app` | hotovo ve zdrojovém kódu, vydání se připravuje |
+| **macOS `v0.6.0`** | macOS 11 a novější (Apple Silicon i Intel) | `.dmg`, `.app` | vývojová větev, nevydáno (první vydání pro macOS) |
 
 Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
 
@@ -26,14 +26,14 @@ Get-FileHash -Algorithm SHA256 .\Tideland.Launcher_0.5.2_x64-setup.exe
 
 Instalátory nejsou digitálně podepsané, takže se může ozvat Windows SmartScreen.
 
-### macOS `v1.0`
+### macOS `v0.6.0`
 
-Balíček `Tideland.Launcher_1.0.0_universal.dmg` se na GitHub Releases objeví s vydáním edice. Do té doby si aplikaci můžeš [sestavit ze zdrojových kódů](#macos).
+Balíček `Tideland.Launcher_0.6.0_universal.dmg` se na GitHub Releases objeví s vydáním edice. Do té doby si aplikaci můžeš [sestavit ze zdrojových kódů](#macos).
 
 1. Ověř kontrolní součet v Terminálu a porovnej ho s obsahem `.sha256`:
 
    ```bash
-   shasum -a 256 ~/Downloads/Tideland.Launcher_1.0.0_universal.dmg
+   shasum -a 256 ~/Downloads/Tideland.Launcher_0.6.0_universal.dmg
    ```
 
 2. Otevři `.dmg` a přetáhni **Tideland Launcher** do složky **Aplikace**.
@@ -165,7 +165,7 @@ npm run tauri:build:mac
 
 `.app` a `.dmg` pro Apple Silicon i Intel najdeš v `src-tauri/target/universal-apple-darwin/release/bundle/`. Hotovou aplikaci ověří `scripts/macos-smoke-test.sh`. Stejný postup spouští workflow [`macos-build.yml`](.github/workflows/macos-build.yml).
 
-Verzi Windows edice určují `package.json`, `src-tauri/Cargo.toml` a `src-tauri/tauri.conf.json`, verzi macOS edice `src-tauri/tauri.macos.conf.json`.
+Windows i macOS mají společnou verzi. Určují ji `package.json`, `src-tauri/Cargo.toml` a `src-tauri/tauri.conf.json`, všechny tři musí být stejné.
 
 ## Známá omezení
 

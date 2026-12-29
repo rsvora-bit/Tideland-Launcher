@@ -3,9 +3,9 @@
 | Edice | Stav |
 | --- | --- |
 | Windows `v0.6.0` (`.exe`, `.msi`) | vývojová větev, bez vydání |
-| macOS `v1.0` (`.dmg`, `.app`) | hotovo ve zdrojovém kódu, vydání se připravuje |
+| macOS `v0.6.0` (`.dmg`, `.app`) | vývojová větev, bez vydání |
 
-## Hotovo v macOS `v1.0`
+## Hotovo v edici pro macOS
 
 - Data v `~/Library/Application Support/TidelandLauncher`, vlastní složka s kontrolou systémových cest.
 - Chrome, Edge a Brave v režimu `--app` s oddělenými profily, Arc, Safari a výchozí prohlížeč v běžném okně.
@@ -14,16 +14,15 @@
 - Otevírání složek ve Finderu, zástupce `.command` na ploše, ikona v řádku nabídek.
 - Univerzální balíček pro Apple Silicon a Intel s ad-hoc podpisem.
 
-## Zbývá před vydáním macOS `v1.0`
+## Zbývá před vydáním macOS
 
 - Ruční test na skutečném Macu: první spuštění přes Gatekeeper, hra v Chromu, sestavení větve, zavření okna, ikona v řádku nabídek a zástupce na ploše.
-- Vydání s tagem `v1.0`, souborem `.dmg` a `.sha256`. **Neoznačovat ho jako „Latest“**, protože Windows `v0.5.2` hledá aktualizace v `releases/latest` a nabídla by uživatelům balíček pro macOS. Novější verze už vybírají jen vydání s instalátorem pro svůj systém.
+- Jedno společné vydání `v0.6.0` s balíčky pro oba systémy a jejich `.sha256`. Kdyby macOS vycházelo samostatně, **neoznačovat ho jako „Latest“**: Windows `v0.5.2` hledá aktualizace v `releases/latest` a nabídla by balíček pro macOS.
 
 ## Možná později
 
 - Podpis a notarizace přes Apple Developer ID, podpis instalátorů pro Windows.
 - Ověření benchmark přepínačů na displejích ProMotion.
-- Sjednocení čísla verze obou edic při příštím vydání pro Windows.
 
 ## v0.6.0 — launcher overhaul
 
