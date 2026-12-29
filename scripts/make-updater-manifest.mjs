@@ -15,7 +15,9 @@ export async function makeManifest(dir, tag, repository, notes = '', pubDate = n
     const file = sig.slice(0, -4);
     if (!files.includes(file)) throw new Error('Missing update bundle: ' + file);
     const signature = (await readFile(join(dir, sig), 'utf8')).trim();
-    const lines = signature.split(/\r?\n/);
+    const decoded = Buffer.from(signature, 'base64').toString('utf8');
+    const minisignText = signature.startsWith('untrusted comment:') ? signature : decoded;
+    const lines = minisignText.split(/\r?\n/);
     if (lines.length < 4 || !lines[0].startsWith('untrusted comment:') || !/^[A-Za-z0-9+/]+={0,2}$/.test(lines[1] ?? '') || !lines[2].startsWith('trusted comment:') || !/^[A-Za-z0-9+/]+={0,2}$/.test(lines[3] ?? '')) {
       throw new Error('Malformed minisign signature: ' + sig);
     }

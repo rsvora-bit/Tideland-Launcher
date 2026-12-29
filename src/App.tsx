@@ -112,6 +112,7 @@ export function App() {
 
   const lastBackdropKeyRef = useRef<string | null>(null);
   const initialUpdateCheckRanRef = useRef(false);
+  const platformRef = useRef<LauncherSnapshot['browsers'] | null>(null);
 
   const refreshBackdrop = useCallback(async (key: string) => {
     if (lastBackdropKeyRef.current === key) return;
@@ -144,6 +145,7 @@ export function App() {
           launcherApi.listBenchmarks().catch(() => [] as SavedBenchmarkRun[]),
         ]);
         setSnapshot(snap);
+        platformRef.current = snap.browsers;
         setBuildRunning(snap.buildRunning);
         setLogs(initialLogs);
         setBenchmarks(benchList);
@@ -254,14 +256,15 @@ export function App() {
         try { window.localStorage.removeItem(CACHED_LAUNCHER_UPDATE_KEY); } catch { /* storage may be disabled */ }
       }
       setUpdaterError(update && !installSupported
-        ? (isMac(snapshot?.browsers)
+        ? (isMac(platformRef.current ?? undefined)
           ? 'Přesuňte aplikaci do složky Aplikace a spusťte ji odtud. Aktualizaci nelze nainstalovat z DMG ani dočasného umístění.'
           : 'Tato instalace Windows vyžaduje ruční stažení odpovídajícího instalátoru. Použijte odkaz na stránku vydání.')
         : null);
     } catch (error) {
+      try { window.localStorage.setItem(LAST_LAUNCHER_CHECK_KEY, String(Date.now())); } catch { /* storage may be disabled */ }
       setUpdaterError(`Kontrola aktualizace launcheru selhala. ${String(error)}`);
     }
-  }, [snapshot?.browsers]);
+  }, []);
 
   const handleInstallLauncherUpdate = useCallback(async () => {
     if (buildRunning) {

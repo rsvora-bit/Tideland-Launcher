@@ -30,6 +30,7 @@ jobs:
       - name: Validate stable tag and shared version
         shell: bash
         run: |
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" ]] || { echo "Dispatch this workflow with the selected release tag as the workflow ref." >&2; exit 1; }
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           expected="${TAG#v}"
           node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("package.json")); const t=JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json")); const c=fs.readFileSync("src-tauri/Cargo.toml","utf8"); const m=c.match(/^version\s*=\s*"([^"]+)"/m); if(p.version!==process.argv[1]||t.version!==process.argv[1]||m?.[1]!==process.argv[1]) process.exit(1)' "$expected"
@@ -131,10 +132,10 @@ jobs:
           merge-multiple: true
       - name: Generate signed updater manifest
         run: |
-          rustup toolchain install stable --profile minimal
-          cargo install minisign --locked
+          sudo apt-get update
+          sudo apt-get install -y minisign
           node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json")); fs.writeFileSync("release-assets/updater.pub", Buffer.from(p.plugins.updater.pubkey,"base64"))'
-          for sig in release-assets/*.sig; do minisign -Vm "${sig%.sig}" -x "$sig" -p release-assets/updater.pub; done
+          for sig in release-assets/*.sig; do base64 -d "$sig" > "$sig.minisig"; minisign -Vm "${sig%.sig}" -x "$sig.minisig" -p release-assets/updater.pub; rm "$sig.minisig"; done
           printf '%s' "$RELEASE_NOTES" > release-assets/release-notes.md
           node scripts/make-updater-manifest.mjs release-assets "$TAG" rsvora-bit/Tideland-Launcher release-assets/latest.json release-assets/release-notes.md
           rm release-assets/updater.pub release-assets/release-notes.md

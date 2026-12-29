@@ -120,6 +120,7 @@ pub struct AppState {
     pub server: Arc<AsyncMutex<Option<ServerHandle>>>,
     pub active_build: Arc<AsyncMutex<Option<ActiveBuildHandle>>>,
     pub launcher_update_lock: Arc<AsyncMutex<()>>,
+    pub launcher_update_in_progress: Arc<AtomicBool>,
     pub update_caches: UpdateCaches,
     pub last_updates: Arc<AsyncMutex<Option<UpdateCheckResult>>>,
     pub cached_dir_sizes: Arc<Mutex<Option<DetailedStorageSizes>>>,
@@ -128,6 +129,14 @@ pub struct AppState {
     pub isolated_browser_pids: Arc<Mutex<Vec<u32>>>,
     pub quitting: Arc<AtomicBool>,
     logs: Arc<Mutex<LogStore>>,
+}
+
+struct LauncherUpdateGuard(Arc<AtomicBool>);
+
+impl Drop for LauncherUpdateGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl AppState {
@@ -213,6 +222,7 @@ impl AppState {
             server: Arc::new(AsyncMutex::new(None)),
             active_build: Arc::new(AsyncMutex::new(None)),
             launcher_update_lock: Arc::new(AsyncMutex::new(())),
+            launcher_update_in_progress: Arc::new(AtomicBool::new(false)),
             update_caches: UpdateCaches::default(),
             last_updates: Arc::new(AsyncMutex::new(None)),
             cached_dir_sizes: Arc::new(Mutex::new(None)),
@@ -650,6 +660,8 @@ async fn refresh_dev_status(state: State<'_, AppState>) -> Result<DevRepoStatus,
 
 #[tauri::command]
 async fn trigger_dev_build(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    let _operation_guard = state.launcher_update_lock.lock().await;
+    ensure_launcher_not_updating(&state)?;
     let cfg = read_config_clone(&state)?;
     if cfg.friend_mode {
         return Err(AppError::invalid_input(
@@ -729,7 +741,12 @@ async fn check_signed_launcher_update_cmd(
     app: AppHandle,
 ) -> Result<Option<LauncherUpdaterInfo>, String> {
     let updater = app.updater().map_err(|error| error.to_string())?;
-    let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
+    let update = match updater.check().await {
+        Ok(update) => update,
+        Err(error) if error.to_string().contains("status: 404") => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let Some(update) = update else {
         return Ok(None);
     };
     Ok(Some(LauncherUpdaterInfo {
@@ -748,6 +765,10 @@ async fn install_signed_launcher_update_cmd(
 ) -> Result<(), String> {
     let update_lock = state.launcher_update_lock.clone();
     let _update_guard = update_lock.lock().await;
+    if state.launcher_update_in_progress.swap(true, Ordering::SeqCst) {
+        return Err("Aktualizace launcheru už probíhá.".to_string());
+    }
+    let _progress_guard = LauncherUpdateGuard(state.launcher_update_in_progress.clone());
     if state.active_build.lock().await.is_some() {
         return Err("Aktualizaci launcheru nelze spustit během sestavování hry.".to_string());
     }
@@ -758,23 +779,9 @@ async fn install_signed_launcher_update_cmd(
             "Automatická aktualizace není pro tento typ instalace dostupná. Použijte stejný instalátor Windows, který jste původně použili.".to_string()
         });
     }
-    let server_running = state.server.lock().await.is_some();
-    if server_running {
-        flush_active_play_session(&state, Some(&app));
-        let server = state.server.lock().await.take();
-        if let Some(server) = server {
-            let port = server.port;
-            server.stop().await;
-            state.append_log(
-                Some(&app),
-                "info",
-                &format!(
-                    "Server na portu {port} byl bezpečně zastaven před aktualizací launcheru."
-                ),
-            );
-        }
+    if state.server.lock().await.is_some() || state.browser_running() {
+        return Err("Před aktualizací zavřete hru a zastavte její server. Launcher běžící hru automaticky neukončuje.".to_string());
     }
-
     let updater = app.updater().map_err(|error| error.to_string())?;
     let update = updater
         .check()
@@ -783,8 +790,8 @@ async fn install_signed_launcher_update_cmd(
         .ok_or_else(|| "Aktualizace už není dostupná. Zkontrolujte vydání znovu.".to_string())?;
     let progress_app = app.clone();
     let mut downloaded = 0usize;
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk_length, total_bytes| {
                 downloaded = downloaded.saturating_add(chunk_length);
                 let _ = progress_app.emit(
@@ -800,6 +807,10 @@ async fn install_signed_launcher_update_cmd(
         )
         .await
         .map_err(|error| error.to_string())?;
+    if state.active_build.lock().await.is_some() {
+        return Err("Aktualizace launcheru byla zrušena, protože mezitím začalo sestavování hry.".to_string());
+    }
+    update.install(bytes).map_err(|error| error.to_string())?;
     let _ = app.emit(
         "launcher-update-progress",
         LauncherUpdaterProgress {
@@ -921,6 +932,8 @@ async fn build_branch_snapshot_cmd(
     state: State<'_, AppState>,
     branch: String,
 ) -> Result<(), AppError> {
+    let _operation_guard = state.launcher_update_lock.lock().await;
+    ensure_launcher_not_updating(&state)?;
     let sink = state.build_log_sink(&app);
     let build_ctx = BranchBuildContext {
         app_data_dir: state.app_data_dir.clone(),
@@ -959,6 +972,8 @@ async fn build_tag_snapshot_cmd(
     release_name: String,
     release_notes: Option<String>,
 ) -> Result<(), AppError> {
+    let _operation_guard = state.launcher_update_lock.lock().await;
+    ensure_launcher_not_updating(&state)?;
     let sink = state.build_log_sink(&app);
     let build_ctx = BranchBuildContext {
         app_data_dir: state.app_data_dir.clone(),
@@ -1002,6 +1017,7 @@ async fn ensure_server_running_inner(
     state: &AppState,
     config: &LauncherConfig,
 ) -> Result<(ServerStatus, u16), AppError> {
+    ensure_launcher_not_updating(state)?;
     let (source_id, source_label, dist_dir, is_dev_channel) =
         resolve_active_source(state, config)?;
     let port = if let Some(ver_id) = config.active_source.strip_prefix("version:") {
@@ -1049,11 +1065,23 @@ async fn ensure_server_running_inner(
     Ok((status, port))
 }
 
+fn ensure_launcher_not_updating(state: &AppState) -> Result<(), AppError> {
+    if state.launcher_update_in_progress.load(Ordering::SeqCst) {
+        return Err(AppError::invalid_input(
+            "Během aktualizace launcheru nelze spustit hru ani sestavování.",
+            "launcher update in progress",
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn start_server_only(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ServerStatus, AppError> {
+    let _operation_guard = state.launcher_update_lock.lock().await;
+    ensure_launcher_not_updating(&state)?;
     let cfg = read_config_clone(&state)?;
     let (status, _) = ensure_server_running_inner(&app, &state, &cfg).await?;
     Ok(status)
@@ -1084,6 +1112,7 @@ async fn stop_server(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ServerStatus, AppError> {
+    let _operation_guard = state.launcher_update_lock.lock().await;
     flush_active_play_session(&state, Some(&app));
     {
         let mut srv_guard = state.server.lock().await;
@@ -1243,6 +1272,8 @@ async fn launch_game(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<BrowserLaunchResult, AppError> {
+    let _operation_guard = state.launcher_update_lock.lock().await;
+    ensure_launcher_not_updating(&state)?;
     let cfg = read_config_clone(&state)?;
     launch_resolved_game(&app, &state, &cfg).await
 }

@@ -13,7 +13,6 @@ concurrency:
 
 jobs:
   build:
-    environment: launcher-release
     # Intel runner: the arm64 queue can be long. The bundle is universal either way.
     runs-on: macos-15-intel
     timeout-minutes: 60
@@ -39,10 +38,7 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
       - name: Build universal .app and .dmg
-        run: npm run tauri build -- --target universal-apple-darwin
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --target universal-apple-darwin --config src-tauri/tauri.no-updater.conf.json
       - name: Collect the .dmg with its checksum
         run: |
           mkdir -p artifacts
@@ -51,8 +47,6 @@ jobs:
             cp "$dmg" "artifacts/$name"
             (cd artifacts && shasum -a 256 "$name" | tee "$name.sha256")
           done
-          cp src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz artifacts/
-          cp src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig artifacts/
       - uses: actions/upload-artifact@v4
         with:
           name: tideland-launcher-macos-universal

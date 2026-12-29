@@ -117,6 +117,10 @@ export function HomeView({
   const newerStableRelease = latestStableRelease && activeVersion?.releaseTag &&
     compareReleaseTags(latestStableRelease.tagName, activeVersion.releaseTag) > 0
     ? latestStableRelease : null;
+  const downloadableStableRelease = newerStableRelease ?? latestStableRelease;
+  const installedStableRelease = downloadableStableRelease
+    ? versions.find((version) => version.releaseTag === downloadableStableRelease.tagName) ?? null
+    : null;
 
   const activeBranchUpdate: BranchUpdateInfo | null = useMemo(() => {
     if (!lastUpdates || !activeVersion?.branch) return null;
@@ -416,14 +420,24 @@ export function HomeView({
             <strong>{isInstalledReady ? `Nové stabilní vydání ${newerStableRelease?.tagName} je dostupné` : 'Vybraný kanál ještě není nainstalovaný'}</strong>
             <span>{isInstalledReady ? 'Aktualizuj stávající výběr novým stabilním vydáním.' : 'Stabilní vydání stáhneš přímo tady. Vývojovou větev lze připravit v režimu pro vývojáře.'}</span>
             <div className="inline-group" style={{ marginTop: '10px', flexWrap: 'wrap' }}>
-              {(newerStableRelease ?? latestStableRelease) ? (
+              {downloadableStableRelease ? (
+                installedStableRelease ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onSelectSource(`version:${installedStableRelease.id}`)}
+                  >
+                    Vybrat nainstalované vydání {downloadableStableRelease.tagName}
+                  </button>
+                ) : (
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={() => onDownloadRelease(newerStableRelease ?? latestStableRelease!)}
+                  onClick={() => onDownloadRelease(downloadableStableRelease)}
                 >
-                  {isInstalledReady ? 'Stáhnout aktualizaci' : 'Stáhnout'} {newerStableRelease?.tagName ?? latestStableRelease?.tagName}
+                  {isInstalledReady ? 'Stáhnout aktualizaci' : 'Stáhnout'} {downloadableStableRelease.tagName}
                 </button>
+                )
               ) : (
                 <span className="field-hint">
                   Pro stabilní vydání zatím není dostupný instalační ZIP. Zkus později nebo použij Knihovnu verzí.
