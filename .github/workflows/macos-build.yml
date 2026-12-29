@@ -1,0 +1,58 @@
+name: macOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos-build.yml'
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'package-lock.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: node --experimental-strip-types --test src/utils/benchmarkCompare.test.mjs
+      - name: Build frontend
+        run: npm run build
+      - name: Rust tests without warnings
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        env:
+          RUSTFLAGS: -D warnings
+      - name: Build universal .app and .dmg
+        run: npm run tauri build -- --target universal-apple-darwin
+      - name: Smoke test
+        run: bash scripts/macos-smoke-test.sh "src-tauri/target/universal-apple-darwin/release/bundle/macos/Tideland Launcher.app"
+      - name: Collect the .dmg with its checksum
+        run: |
+          mkdir -p artifacts
+          for dmg in src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg; do
+            name="$(basename "$dmg" | tr ' ' '.')"
+            cp "$dmg" "artifacts/$name"
+            (cd artifacts && shasum -a 256 "$name" | tee "$name.sha256")
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tideland-launcher-macos-universal
+          path: artifacts/
+          if-no-files-found: error

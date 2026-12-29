@@ -7,6 +7,7 @@ import {
   type LauncherConfig,
   type ProfileMode,
 } from '../types';
+import { detectedBrowserName, isMac, opensPlainWindow } from '../utils/platform';
 
 interface FirstRunWizardProps {
   open: boolean;
@@ -53,11 +54,7 @@ export function FirstRunWizard({
 
   if (!open) return null;
 
-  const detectedBrowser = browsers.chromePath
-    ? 'Google Chrome'
-    : browsers.edgePath
-      ? 'Microsoft Edge'
-      : 'Nenalezen (vyberte v Nastavení)';
+  const detectedBrowser = detectedBrowserName(browsers) ?? 'Nenalezen (vyberte v Nastavení)';
 
   const handlePickDir = async () => {
     const selected = await openDialog({
@@ -103,7 +100,8 @@ export function FirstRunWizard({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <h3 className="card-title" style={{ margin: 0 }}>1. Podmínky použití</h3>
             <p className="modal-desc" style={{ margin: 0 }}>
-              Launcher spouští hru lokálně výhradně na <code>127.0.0.1</code> v prohlížeči Chrome/Edge.
+              Launcher spouští hru lokálně výhradně na <code>127.0.0.1</code> v prohlížeči
+              {isMac(browsers) ? ' Chrome, Edge nebo Brave (případně Arc či Safari).' : ' Chrome/Edge.'}{' '}
               Vývojové větve (<code>dev/*</code>) mohou mít nekompatibilní formát savů oproti stabilní
               verzi <code>main</code> — před přepnutím doporučujeme zálohovat savy.
             </p>
@@ -177,6 +175,12 @@ export function FirstRunWizard({
             <span className="field-hint">
               Detekovaný prohlížeč: <strong>{detectedBrowser}</strong>
             </span>
+            {opensPlainWindow(config.browserChoice, browsers) && (
+              <span className="field-hint">
+                {detectedBrowser} neumí oddělený profil. Pro vlastní okno hry a oddělené savy
+                nainstalujte Chrome, Edge nebo Brave.
+              </span>
+            )}
             <div className="segmented" role="group" aria-label="Výchozí profil">
               <button
                 type="button"

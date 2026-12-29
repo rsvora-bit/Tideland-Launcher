@@ -206,6 +206,9 @@ fn read_package_metadata(pkg_path: &Path) -> (Option<String>, Option<String>) {
 }
 
 fn run_git_read(repo_path: &Path, args: &[&str]) -> Option<String> {
+    if !platform::git_ready() {
+        return None;
+    }
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(repo_path).args(args).stdin(Stdio::null());
     platform::configure_git_std_command(&mut cmd);
@@ -267,7 +270,7 @@ pub async fn start_dev_build(
 
     let mut child = cmd.spawn().map_err(|err| {
         AppError::io(
-            "Nepodařilo se spustit `npm.cmd run build`. Zkontrolujte instalaci Node.js.",
+            format!("Nepodařilo se spustit `{npm_cmd} run build`. Zkontrolujte instalaci Node.js."),
             err,
         )
     })?;

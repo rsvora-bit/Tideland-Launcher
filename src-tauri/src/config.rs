@@ -18,6 +18,9 @@ pub enum BrowserChoice {
     Auto,
     Chrome,
     Edge,
+    Brave,
+    Arc,
+    Safari,
     Custom,
 }
 
@@ -258,6 +261,13 @@ pub fn validate_custom_data_dir(raw: &str) -> Result<std::path::PathBuf, AppErro
             ));
         }
     }
+    #[cfg(unix)]
+    if is_forbidden_unix_data_dir(&path) {
+        return Err(AppError::invalid_input(
+            "Datová složka nesmí ukazovat na kořen disku ani do systémového adresáře.",
+            trimmed.to_string(),
+        ));
+    }
     fs::create_dir_all(&path)
         .map_err(|err| AppError::io("Nepodařilo se vytvořit datovou složku.", err))?;
     let probe = path.join(format!(".tideland-write-test-{}.tmp", std::process::id()));
@@ -265,6 +275,48 @@ pub fn validate_custom_data_dir(raw: &str) -> Result<std::path::PathBuf, AppErro
         .map_err(|err| AppError::io("Do vybrané datové složky nelze zapisovat.", err))?;
     let _ = fs::remove_file(&probe);
     Ok(path)
+}
+
+/// Rejects system locations, including ones reached through `..` or a symlinked parent.
+#[cfg(unix)]
+fn is_forbidden_unix_data_dir(path: &Path) -> bool {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return true;
+    }
+    let resolved = path.ancestors().find_map(|ancestor| {
+        let real = fs::canonicalize(ancestor).ok()?;
+        let rest = path.strip_prefix(ancestor).ok()?;
+        Some(real.join(rest))
+    });
+    is_unix_system_location(path) || resolved.is_some_and(|p| is_unix_system_location(&p))
+}
+
+#[cfg(unix)]
+fn is_unix_system_location(path: &Path) -> bool {
+    const ROOTS_ONLY: [&str; 9] = [
+        "users", "home", "volumes", "private", "private/var", "private/tmp", "var", "tmp", "opt",
+    ];
+    const WHOLE_TREES: [&str; 9] = [
+        "system", "library", "applications", "usr", "bin", "sbin", "etc", "private/etc", "dev",
+    ];
+    // APFS is case-insensitive by default.
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let joined = parts.join("/");
+    joined.is_empty()
+        || ROOTS_ONLY.contains(&joined.as_str())
+        || (parts.len() == 2 && parts[0] == "volumes")
+        || WHOLE_TREES
+            .iter()
+            .any(|tree| joined == *tree || joined.starts_with(&format!("{tree}/")))
 }
 
 pub fn is_safe_branch_name(branch: &str) -> bool {
@@ -760,5 +812,38 @@ mod tests {
             reloaded.config.terms_accepted_version.as_deref(),
             Some(CURRENT_TERMS_VERSION)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_data_dir_rejects_system_locations_and_accepts_user_folders() {
+        for bad in [
+            "/", "/System", "/system/Library", "/Library", "/Library/Foo", "/Users", "/Users/",
+            "/Users/roman/../../System", "/Applications/X", "/usr/local/x", "/Volumes/USB", "relative",
+        ] {
+            assert!(validate_custom_data_dir(bad).is_err(), "{bad} must be rejected");
+        }
+        assert!(!is_unix_system_location(Path::new("/Users/roman/Library/Application Support/X")));
+        assert!(!is_unix_system_location(Path::new("/Volumes/USB/Tideland")));
+
+        let dir = tempdir().expect("tempdir");
+        let good = dir.path().join("Data Tideland");
+        assert_eq!(validate_custom_data_dir(&good.to_string_lossy()).expect("valid"), good);
+
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("/usr", &link).expect("symlink");
+        assert!(validate_custom_data_dir(&link.join("tideland").to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn old_and_new_browser_choices_deserialize() {
+        for (raw, expected) in [
+            ("{}", BrowserChoice::Auto),
+            (r#"{"browserChoice":"edge"}"#, BrowserChoice::Edge),
+            (r#"{"browserChoice":"safari"}"#, BrowserChoice::Safari),
+        ] {
+            let cfg: LauncherConfig = serde_json::from_str(raw).expect("config");
+            assert_eq!(cfg.browser_choice, expected);
+        }
     }
 }

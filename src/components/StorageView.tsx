@@ -195,7 +195,7 @@ export function StorageView({
 
               return (
                 <div key={ver.id} className="list-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', alignItems: 'center' }}>
+                  <div className="list-row-split">
                     <div className="list-row-main">
                       <div className="list-row-title">
                         <span>{ver.customLabel || ver.name}</span>
@@ -221,7 +221,7 @@ export function StorageView({
                       </div>
                     </div>
 
-                    <div className="list-row-actions" style={{ flexWrap: 'wrap' }}>
+                    <div className="list-row-actions">
                       {branchUpdate && !buildRunning && (
                         <button type="button" className="btn btn-sea" onClick={() => onBuildBranch(branchUpdate.branch)}>
                           Aktualizovat ({branchUpdate.remoteShortSha})

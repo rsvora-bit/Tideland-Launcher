@@ -305,7 +305,8 @@ select:focus-visible {
   border-left: 1px solid var(--border-glass);
 }
 
-.segmented button.active {
+.segmented button.active,
+.segmented button.is-active {
   background: var(--sea-soft);
   color: var(--sea);
 }
@@ -356,6 +357,37 @@ select:focus-visible {
 .list-row-main {
   min-width: 0;
   flex: 1;
+  overflow-wrap: anywhere;
+}
+
+/* Text keeps a readable width; actions move to their own line when both do not fit. */
+.list-row-split {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.list-row-split > .list-row-main {
+  flex: 1 1 340px;
+}
+
+.list-row-split > .list-row-actions {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.list-row-title > *,
+.list-row-sub > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.list-row-title > .badge {
+  white-space: normal;
 }
 
 .list-row-title {
@@ -715,7 +747,8 @@ select:focus-visible {
   padding: 20px;
 }
 
-.modal-panel {
+.modal-panel,
+.modal-card {
   width: min(460px, 100%);
   background: var(--bg-elevated-strong);
   border: 1px solid var(--border-strong);

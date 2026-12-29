@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Launcher edition version: `Cargo.toml` on Windows, `tauri.macos.conf.json` on macOS (see `build.rs`).
+pub const LAUNCHER_VERSION: &str = env!("TIDELAND_EDITION_VERSION");
+
 #[cfg(target_os = "windows")]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -11,6 +14,12 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct BrowserDetection {
     pub chrome_path: Option<String>,
     pub edge_path: Option<String>,
+    #[serde(default)]
+    pub brave_path: Option<String>,
+    #[serde(default)]
+    pub arc_path: Option<String>,
+    #[serde(default)]
+    pub safari_path: Option<String>,
     pub platform: String,
     pub stage_note: Option<String>,
 }
@@ -21,10 +30,14 @@ pub fn configure_hidden_std_command(cmd: &mut Command) {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     {
-        let _ = cmd;
+        use std::os::unix::process::CommandExt;
+        // Own process group, so `kill_process_tree` can signal the whole tree at once.
+        cmd.process_group(0);
     }
+    #[cfg(target_os = "macos")]
+    cmd.env("PATH", macos::tool_search_path());
 }
 
 pub fn configure_git_std_command(cmd: &mut Command) {
@@ -73,10 +86,33 @@ pub fn disk_space_info(path: &Path) -> (Option<u64>, Option<u64>) {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     {
-        let _ = path;
-        (None, None)
+        use std::os::unix::ffi::OsStrExt;
+
+        let target = path.ancestors().find(|p| p.exists()).unwrap_or(path);
+        let Ok(c_path) = std::ffi::CString::new(target.as_os_str().as_bytes()) else {
+            return (None, None);
+        };
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+        // SAFETY: `c_path` is NUL-terminated and `stats` is a valid, zero-initialized out pointer.
+        let stats = unsafe {
+            if libc::statvfs(c_path.as_ptr(), stats.as_mut_ptr()) != 0 {
+                return (None, None);
+            }
+            stats.assume_init()
+        };
+        // Field widths differ between macOS (u32) and Linux (u64).
+        #[allow(clippy::unnecessary_cast)]
+        let (unit, avail, total) = (
+            stats.f_frsize as u64,
+            stats.f_bavail as u64,
+            stats.f_blocks as u64,
+        );
+        (
+            Some(avail.saturating_mul(unit)),
+            Some(total.saturating_mul(unit)),
+        )
     }
 }
 
@@ -123,12 +159,7 @@ pub fn create_desktop_shortcut(version_id: &str, display_name: &str) -> Result<S
 
     #[cfg(target_os = "macos")]
     {
-        let _ = (version_id, display_name);
-        Err(AppError::new(
-            "MACOS_STAGE_2",
-            "Podpora macOS je plánovaná v Etapě 2.",
-            "Desktop shortcut is planned for Stage 2.",
-        ))
+        macos::create_desktop_command(version_id, display_name)
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -147,10 +178,10 @@ pub fn configure_hidden_tokio_command(cmd: &mut tokio::process::Command) {
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = cmd;
-    }
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(target_os = "macos")]
+    cmd.env("PATH", macos::tool_search_path());
 }
 
 pub fn app_data_root() -> Result<PathBuf, AppError> {
@@ -177,11 +208,15 @@ pub fn app_data_root() -> Result<PathBuf, AppError> {
 
     #[cfg(target_os = "macos")]
     {
-        Err(AppError::new(
-            "MACOS_STAGE_2",
-            "Podpora macOS je plánovaná v Etapě 2.",
-            "macOS app_data_root is stubbed for Stage 2.",
-        ))
+        macos::home_dir()
+            .map(|home| macos::app_data_root_in(&home))
+            .ok_or_else(|| {
+                AppError::new(
+                    "APP_DATA_UNAVAILABLE",
+                    "Nepodařilo se určit domovskou složku pro uložení dat launcheru.",
+                    "HOME environment variable is not set to an absolute path.",
+                )
+            })
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -220,12 +255,15 @@ pub fn open_in_file_manager(path: &Path) -> Result<(), AppError> {
 
     #[cfg(target_os = "macos")]
     {
-        let _ = path;
-        Err(AppError::new(
-            "MACOS_STAGE_2",
-            "Podpora macOS je plánovaná v Etapě 2.",
-            "Finder integration is planned for Stage 2.",
-        ))
+        let target = if path.is_file() {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        macos::run_open(
+            &[target.as_os_str()],
+            "Nepodařilo se otevřít složku ve Finderu.",
+        )
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -265,6 +303,9 @@ pub fn detect_browsers() -> Result<BrowserDetection, AppError> {
         Ok(BrowserDetection {
             chrome_path,
             edge_path,
+            brave_path: None,
+            arc_path: None,
+            safari_path: None,
             platform: "windows".to_string(),
             stage_note: None,
         })
@@ -272,11 +313,7 @@ pub fn detect_browsers() -> Result<BrowserDetection, AppError> {
 
     #[cfg(target_os = "macos")]
     {
-        Err(AppError::new(
-            "MACOS_STAGE_2",
-            "Podpora macOS je plánovaná v Etapě 2.",
-            "Browser detection for macOS is planned for Stage 2.",
-        ))
+        Ok(macos::detect_browsers_in(&macos::application_dirs()))
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -284,8 +321,11 @@ pub fn detect_browsers() -> Result<BrowserDetection, AppError> {
         Ok(BrowserDetection {
             chrome_path: None,
             edge_path: None,
+            brave_path: None,
+            arc_path: None,
+            safari_path: None,
             platform: std::env::consts::OS.to_string(),
-            stage_note: Some("Nepodporovaná platforma v Etapě 1.".to_string()),
+            stage_note: Some("Nepodporovaná platforma.".to_string()),
         })
     }
 }
@@ -298,18 +338,21 @@ pub fn npm_executable() -> Result<&'static str, AppError> {
 
     #[cfg(target_os = "macos")]
     {
-        Err(AppError::new(
-            "MACOS_STAGE_2",
-            "Podpora macOS je plánovaná v Etapě 2.",
-            "macOS npm runner is planned for Stage 2.",
-        ))
+        // Fail before the build starts: apps opened from Finder do not inherit the shell PATH.
+        if macos::find_in_path(&macos::tool_search_path(), "npm").is_none() {
+            return Err(AppError::not_found(
+                "Node.js nebyl nalezen. Nainstalujte Node.js 20 nebo novější z nodejs.org a zkuste to znovu.",
+                "npm not found in PATH, Homebrew, nvm, fnm, Volta, asdf or mise directories",
+            ));
+        }
+        Ok("npm")
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         Err(AppError::new(
             "UNSUPPORTED_OS",
-            "Spuštění npm buildu je v Etapě 1 dostupné pouze na Windows.",
+            "Spuštění npm buildu není na této platformě podporováno.",
             std::env::consts::OS,
         ))
     }
@@ -347,23 +390,143 @@ pub fn kill_process_tree(pid: u32) -> Result<(), AppError> {
         ))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     {
-        let _ = pid;
-        Err(AppError::new(
-            "MACOS_STAGE_2",
-            "Podpora macOS je plánovaná v Etapě 2.",
-            "Process tree termination on macOS is planned for Stage 2.",
-        ))
+        kill_unix_process_group(pid)
+    }
+}
+
+/// SIGTERM for the whole group, then SIGKILL for whatever is still alive after two seconds.
+#[cfg(unix)]
+fn kill_unix_process_group(pid: u32) -> Result<(), AppError> {
+    const GRACE_STEPS: u32 = 40;
+    const GRACE_STEP: std::time::Duration = std::time::Duration::from_millis(50);
+
+    // `killpg(0 | 1)` would hit the launcher's own group or launchd.
+    let Some(group) = i32::try_from(pid).ok().filter(|p| *p > 1) else {
+        return Err(AppError::invalid_input(
+            "Neplatné číslo procesu buildu.",
+            format!("pid={pid}"),
+        ));
+    };
+
+    // SAFETY: plain signal syscalls with a validated positive id.
+    if unsafe { libc::killpg(group, libc::SIGTERM) } != 0 {
+        let err = std::io::Error::last_os_error();
+        return match err.raw_os_error() {
+            // macOS reports EPERM for a group that only contains zombies.
+            Some(libc::EPERM) => Ok(()),
+            Some(libc::ESRCH) => {
+                // Not a group leader (or already gone): signal the single process.
+                request_process_quit(pid);
+                Ok(())
+            }
+            _ => Err(AppError::new(
+                "PROCESS_KILL_FAILED",
+                "Nepodařilo se ukončit běžící proces buildu.",
+                err.to_string(),
+            )),
+        };
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    for _ in 0..GRACE_STEPS {
+        std::thread::sleep(GRACE_STEP);
+        if unsafe { libc::killpg(group, 0) } != 0 {
+            return Ok(());
+        }
+    }
+    unsafe {
+        libc::killpg(group, libc::SIGKILL);
+    }
+    Ok(())
+}
+
+/// Politely asks one process to quit. Windows keeps the v0.5.2 behavior and leaves the browser open.
+pub fn request_process_quit(pid: u32) {
+    #[cfg(unix)]
+    if let Some(raw) = i32::try_from(pid).ok().filter(|p| *p > 1) {
+        // SAFETY: plain signal syscall with a validated positive pid.
+        unsafe {
+            libc::kill(raw, libc::SIGTERM);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// Name of the npm command shown in logs.
+pub const NPM_DISPLAY_NAME: &str = if cfg!(target_os = "windows") { "npm.cmd" } else { "npm" };
+
+pub const GIT_MISSING_MESSAGE: &str = if cfg!(target_os = "macos") {
+    "Git není v systému nainstalován. Pro práci s větvemi spusťte v Terminálu `xcode-select --install`, nebo používejte lokální .zip buildy a GitHub Releases."
+} else {
+    "Git není v systému nainstalován. Pro práci s větvemi nainstalujte Git pro Windows, nebo používejte lokální .zip buildy a GitHub Releases."
+};
+
+/// On macOS `/usr/bin/git` is only a stub that opens an installer dialog until the
+/// Command Line Tools exist, so it must not be started from a background check.
+pub fn git_ready() -> bool {
+    #[cfg(target_os = "macos")]
     {
-        let _ = pid;
-        Err(AppError::new(
-            "UNSUPPORTED_OS",
-            "Ukončení procesu není na této platformě podporováno.",
-            std::env::consts::OS,
-        ))
+        macos::git_ready()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod macos;
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+    use std::process::Stdio;
+
+    #[test]
+    fn kill_process_tree_stops_children_and_grandchildren() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("grandchild.pid");
+        let mut cmd = Command::new("/bin/sh");
+        // The parent ignores SIGTERM, which also exercises the SIGKILL fallback.
+        cmd.args(["-c", "trap '' TERM; sleep 60 & echo $! > \"$OUT\"; while :; do wait; sleep 0.1; done"])
+            .env("OUT", &pid_file)
+            .stdout(Stdio::null());
+        configure_hidden_std_command(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn");
+
+        let grandchild = (0..100)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::fs::read_to_string(&pid_file).ok()?.trim().parse::<i32>().ok()
+            })
+            .expect("grandchild pid");
+
+        kill_process_tree(child.id()).expect("kill");
+        assert!(!child.wait().expect("wait").success());
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let alive = unsafe { libc::kill(grandchild, 0) } == 0;
+            let zombie = std::fs::read_to_string(format!("/proc/{grandchild}/stat"))
+                .is_ok_and(|s| s.contains(") Z "));
+            !alive || zombie
+        });
+        assert!(gone, "grandchild {grandchild} survived");
+    }
+
+    #[test]
+    fn kill_process_tree_rejects_reserved_pids() {
+        for pid in [0, 1, u32::MAX] {
+            assert!(kill_process_tree(pid).is_err());
+        }
+    }
+
+    #[test]
+    fn disk_space_is_reported_even_for_a_missing_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (free, total) = disk_space_info(&dir.path().join("a").join("b"));
+        assert!(total.expect("total") >= free.expect("free"));
     }
 }

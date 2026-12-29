@@ -6,7 +6,7 @@ export interface AppError {
 
 export const CURRENT_TERMS_VERSION = '1.0';
 
-export type BrowserChoice = 'auto' | 'chrome' | 'edge' | 'custom';
+export type BrowserChoice = 'auto' | 'chrome' | 'edge' | 'brave' | 'arc' | 'safari' | 'custom';
 export type ProfileMode = 'system' | 'isolated';
 export type BenchmarkWindowSize =
   | 'default'
@@ -250,6 +250,9 @@ export interface SaveBackupEntry {
 export interface BrowserDetection {
   chromePath: string | null;
   edgePath: string | null;
+  bravePath?: string | null;
+  arcPath?: string | null;
+  safariPath?: string | null;
   platform: string;
   stageNote: string | null;
 }
@@ -324,6 +327,7 @@ export interface BrowserLaunchResult {
 }
 
 export interface LauncherSnapshot {
+  launcherVersion: string;
   config: LauncherConfig;
   effectivePort: number;
   server: ServerStatus;

@@ -121,7 +121,8 @@ pub async fn start_server(
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = TcpListener::bind(addr).await.map_err(|err| {
         if err.kind() == std::io::ErrorKind::AddrInUse {
-            AppError::conflict(
+            AppError::new(
+                "PORT_IN_USE",
                 format!(
                     "Port {port} je obsazen jiným programem. Zavřete aplikaci na tomto portu nebo nastavte jiný port."
                 ),
@@ -684,5 +685,15 @@ mod tests {
         }
 
         handle.stop().await;
+    }
+
+    #[tokio::test]
+    async fn occupied_port_reports_port_in_use() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("index.html"), "ok").expect("write");
+        let blocker = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = blocker.local_addr().expect("addr").port();
+        let res = start_server(dir.path().to_path_buf(), port, "dev".into(), "Dev".into()).await;
+        assert_eq!(res.err().map(|e| e.code).as_deref(), Some("PORT_IN_USE"));
     }
 }

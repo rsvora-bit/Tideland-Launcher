@@ -22,8 +22,14 @@ use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
 const TIDELAND_REMOTE_URL: &str = "https://github.com/rsvora-bit/Tideland.git";
-const LAUNCHER_RELEASES_LATEST_URL: &str =
-    "https://api.github.com/repos/rsvora-bit/Tideland-Launcher/releases/latest";
+const LAUNCHER_RELEASES_URL: &str =
+    "https://api.github.com/repos/rsvora-bit/Tideland-Launcher/releases?per_page=30";
+/// Editions share one release list, so an update must contain an installer for this system.
+const LAUNCHER_INSTALLER_SUFFIXES: &[&str] = if cfg!(target_os = "macos") {
+    &[".dmg"]
+} else {
+    &[".exe", ".msi"]
+};
 const RELEASES_CACHE_TTL: Duration = Duration::from_secs(180);
 const CI_CACHE_TTL: Duration = Duration::from_secs(300);
 const LAUNCHER_UPDATE_TTL: Duration = Duration::from_secs(600);
@@ -132,9 +138,42 @@ struct ApiCheckRun {
 }
 
 #[derive(Debug, Deserialize)]
-struct ApiLatestRelease {
+struct ApiLauncherRelease {
     tag_name: String,
     html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<ApiLauncherAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiLauncherAsset {
+    name: String,
+}
+
+fn newest_installable_release(
+    releases: Vec<ApiLauncherRelease>,
+    suffixes: &[&str],
+) -> Option<ApiLauncherRelease> {
+    releases
+        .into_iter()
+        .filter(|rel| !rel.draft && !rel.prerelease)
+        .filter(|rel| {
+            rel.assets.iter().any(|asset| {
+                let name = asset.name.to_ascii_lowercase();
+                suffixes.iter().any(|suffix| name.ends_with(suffix))
+            })
+        })
+        .reduce(|best, rel| {
+            if is_newer_semver(&rel.tag_name, &best.tag_name) {
+                rel
+            } else {
+                best
+            }
+        })
 }
 
 pub fn is_safe_tag_name(tag: &str) -> bool {
@@ -164,12 +203,18 @@ pub fn validate_branch_name(branch: &str) -> Result<&str, AppError> {
 }
 
 pub fn check_git_available() -> Result<(), AppError> {
+    if !platform::git_ready() {
+        return Err(AppError::not_found(
+            platform::GIT_MISSING_MESSAGE,
+            "git or the Xcode Command Line Tools are not installed",
+        ));
+    }
     let mut cmd = Command::new("git");
     cmd.arg("--version").stdin(Stdio::null());
     platform::configure_git_std_command(&mut cmd);
     let output = cmd.output().map_err(|err| {
         AppError::not_found(
-            "Git není v systému nainstalován. Pro práci s větvemi nainstalujte Git pro Windows, nebo používejte lokální .zip buildy a GitHub Releases.",
+            platform::GIT_MISSING_MESSAGE,
             err.to_string(),
         )
     })?;
@@ -783,16 +828,16 @@ async fn fetch_launcher_update_cached(
     let client = shared_http_client().ok()?;
 
     let info = match client
-        .get(LAUNCHER_RELEASES_LATEST_URL)
+        .get(LAUNCHER_RELEASES_URL)
         .timeout(Duration::from_secs(5))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
     {
         Ok(resp) if resp.status().is_success() => {
-            resp.json::<ApiLatestRelease>().await.ok().map(|rel| {
-                let current = env!("CARGO_PKG_VERSION");
-                let update_available = is_newer_semver(&rel.tag_name, current);
+            let releases = resp.json::<Vec<ApiLauncherRelease>>().await.unwrap_or_default();
+            newest_installable_release(releases, LAUNCHER_INSTALLER_SUFFIXES).map(|rel| {
+                let update_available = is_newer_semver(&rel.tag_name, platform::LAUNCHER_VERSION);
                 LauncherUpdateInfo {
                     latest_tag: rel.tag_name,
                     html_url: rel.html_url,
@@ -1295,7 +1340,7 @@ pub async fn start_tag_snapshot_build(
                     &ctx.active_build,
                     &cancelled_flag,
                     &log_sink,
-                    "Spouštím `npm.cmd ci` v interní cache…",
+                    &format!("Spouštím `{} ci` v interní cache…", platform::NPM_DISPLAY_NAME),
                 )
                 .await?;
                 if let Some(hash) = &lock_sha {
@@ -1321,7 +1366,7 @@ pub async fn start_tag_snapshot_build(
                 &ctx.active_build,
                 &cancelled_flag,
                 &log_sink,
-                &format!("Spouštím `npm.cmd run build` pro tag {valid_tag}…"),
+                &format!("Spouštím `{} run build` pro tag {valid_tag}…", platform::NPM_DISPLAY_NAME),
             )
             .await?;
             let npm_build_sec = build_start.elapsed().as_secs().max(1) as u32;
@@ -1577,7 +1622,7 @@ async fn execute_branch_build_pipeline(
             active_build,
             cancelled_flag,
             log_sink,
-            "Spouštím `npm.cmd ci` v interní cache…",
+            &format!("Spouštím `{} ci` v interní cache…", platform::NPM_DISPLAY_NAME),
         )
         .await?;
 
@@ -1608,7 +1653,7 @@ async fn execute_branch_build_pipeline(
         active_build,
         cancelled_flag,
         log_sink,
-        &format!("Spouštím `npm.cmd run build` pro větev {branch}…"),
+        &format!("Spouštím `{} run build` pro větev {branch}…", platform::NPM_DISPLAY_NAME),
     )
     .await?;
     let npm_build_sec = build_start.elapsed().as_secs().max(1) as u32;
@@ -1996,5 +2041,23 @@ bbbbbbbb11111111222222223333333344444444\trefs/heads/dev/v0.20.0-world
             "725ce57a38dc193bc3f33a613315306edf4fa2e4"
         ));
         assert!(!same_commit_sha("abc", "abc1234"));
+    }
+
+    #[test]
+    fn launcher_update_only_considers_releases_for_this_system() {
+        let parse = || -> Vec<ApiLauncherRelease> {
+            serde_json::from_str(
+                r#"[
+                {"tag_name":"v1.0","html_url":"mac","assets":[{"name":"Tideland.Launcher_1.0.0_universal.dmg"}]},
+                {"tag_name":"v0.5.2","html_url":"win","assets":[{"name":"Tideland.Launcher_0.5.2_x64-setup.exe"}]},
+                {"tag_name":"v0.6.0","html_url":"draft","draft":true,"assets":[{"name":"a.exe"}]},
+                {"tag_name":"v9.0.0","html_url":"empty"}]"#,
+            )
+            .expect("releases")
+        };
+        let tag = |suffixes: &[&str]| newest_installable_release(parse(), suffixes).map(|r| r.tag_name);
+        assert_eq!(tag(&[".dmg"]).as_deref(), Some("v1.0"));
+        assert_eq!(tag(&[".exe", ".msi"]).as_deref(), Some("v0.5.2"));
+        assert_eq!(tag(&[".deb"]), None);
     }
 }

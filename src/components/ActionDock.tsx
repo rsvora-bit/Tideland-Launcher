@@ -8,6 +8,7 @@ import type {
   ProfileMode,
   ServerStatus,
 } from '../types';
+import { browserChoices, detectedBrowserName } from '../utils/platform';
 
 interface ActionDockProps {
   config: LauncherConfig;
@@ -77,18 +78,16 @@ export function ActionDock({
       ? !config.friendMode && devStatus.valid && devStatus.distReady
       : activeVersionExists;
 
+  const chosenBrowser = browserChoices(browsers).find(([id]) => id === config.browserChoice)?.[1];
   const systemProfileLabel =
-    config.browserChoice === 'chrome'
-      ? 'Systémový Chrome'
-      : config.browserChoice === 'edge'
-        ? 'Systémový Edge'
-        : config.browserChoice === 'custom'
-          ? 'Vlastní prohlížeč'
-          : browsers.chromePath
-            ? 'Systémový Chrome'
-            : browsers.edgePath
-              ? 'Systémový Edge'
-              : 'Výchozí prohlížeč';
+    config.browserChoice === 'custom'
+      ? 'Vlastní prohlížeč'
+      : config.browserChoice === 'auto' || !chosenBrowser
+        ? (detectedBrowserName(browsers) ?? 'Výchozí prohlížeč').replace(
+            /^(Google|Microsoft) /,
+            'Systémový '
+          )
+        : `Systémový ${chosenBrowser}`;
 
   const nextProfile: ProfileMode =
     config.profileMode === 'system' ? 'isolated' : 'system';

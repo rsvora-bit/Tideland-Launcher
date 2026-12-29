@@ -16,7 +16,7 @@ use branches::{
     check_updates, list_remote_branches, start_branch_snapshot_build, start_tag_snapshot_build,
     BranchBuildContext, RemoteBranchInfo, UpdateCaches, UpdateCheckResult,
 };
-use browser::{launch_browser_app_with_tracker, BrowserLaunchResult};
+use browser::{launch_browser_app_with_tracker, BrowserLaunchResult, BrowserTracker};
 use changelog::{
     is_allowed_tideland_github_url, parse_changelog_text, preview_release_notes, read_dev_changelog,
     StructuredChangelog,
@@ -70,6 +70,7 @@ pub struct LogEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherSnapshot {
+    pub launcher_version: String,
     pub config: LauncherConfig,
     pub effective_port: u16,
     pub server: ServerStatus,
@@ -103,6 +104,7 @@ pub struct AppState {
     pub cached_dir_sizes: Arc<Mutex<Option<DetailedStorageSizes>>>,
     pub active_play_session: Arc<Mutex<Option<(String, std::time::Instant)>>>,
     pub active_browser_pid: Arc<Mutex<Option<u32>>>,
+    pub isolated_browser_pids: Arc<Mutex<Vec<u32>>>,
     pub quitting: Arc<AtomicBool>,
     logs: Arc<Mutex<LogStore>>,
 }
@@ -156,7 +158,7 @@ impl AppState {
             level: "info".to_string(),
             message: format!(
                 "Tideland Launcher v{} inicializován ({})",
-                env!("CARGO_PKG_VERSION"),
+                platform::LAUNCHER_VERSION,
                 app_data_dir.display()
             ),
         });
@@ -194,12 +196,28 @@ impl AppState {
             cached_dir_sizes: Arc::new(Mutex::new(None)),
             active_play_session: Arc::new(Mutex::new(None)),
             active_browser_pid: Arc::new(Mutex::new(None)),
+            isolated_browser_pids: Arc::new(Mutex::new(Vec::new())),
             quitting: Arc::new(AtomicBool::new(false)),
             logs: Arc::new(Mutex::new(LogStore {
                 next_id,
                 entries: initial_logs,
             })),
         })
+    }
+
+    fn browser_running(&self) -> bool {
+        self.active_browser_pid.lock().is_ok_and(|g| g.is_some())
+            || self.isolated_browser_pids.lock().is_ok_and(|g| !g.is_empty())
+    }
+
+    /// Closes windows that use a launcher-owned profile. A browser with the user's own
+    /// profile is never touched, because that would close all of their tabs.
+    fn close_isolated_browsers(&self) {
+        if let Ok(pids) = self.isolated_browser_pids.lock() {
+            for pid in pids.iter() {
+                platform::request_process_quit(*pid);
+            }
+        }
     }
 
     pub fn invalidate_storage_cache(&self) {
@@ -389,7 +407,7 @@ fn resolve_active_source(
 #[tauri::command]
 async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSnapshot, AppError> {
     let config = read_config_clone(&state)?;
-    let server_status = {
+    let mut server_status = {
         let guard = state.server.lock().await;
         guard
             .as_ref()
@@ -405,6 +423,7 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
                 browser_running: false,
             })
     };
+    server_status.browser_running = state.browser_running();
 
     let dev_repo_path = config.dev_repo_path.clone();
     let active_source = config.active_source.clone();
@@ -479,6 +498,7 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
         .and_then(|mut g| g.take());
 
     Ok(LauncherSnapshot {
+        launcher_version: platform::LAUNCHER_VERSION.to_string(),
         config,
         effective_port,
         server: server_status,
@@ -907,7 +927,7 @@ async fn stop_server(
         source_label: None,
         root_dir: None,
         started_at: None,
-        browser_running: state.active_browser_pid.lock().map(|g| g.is_some()).unwrap_or(false),
+        browser_running: state.browser_running(),
     })
 }
 
@@ -942,8 +962,22 @@ async fn launch_resolved_game(
         cfg.benchmark_unbounded_fps,
         cfg.benchmark_disable_vsync,
         cfg.benchmark_window_size,
-        Some(state.active_browser_pid.clone()),
+        BrowserTracker {
+            active_pid: state.active_browser_pid.clone(),
+            isolated_pids: state.isolated_browser_pids.clone(),
+        },
     )?;
+
+    if eff_profile_mode != result.profile_mode {
+        state.append_log(
+            Some(app),
+            "warn",
+            &format!(
+                "{} nepodporuje režim --app ani oddělený profil. Hra se otevřela v běžném okně a savy zůstanou v profilu tohoto prohlížeče.",
+                result.browser_name
+            ),
+        );
+    }
 
     if let Some(ver_id) = cfg.active_source.strip_prefix("version:") {
         flush_active_play_session(state, Some(app));
@@ -961,7 +995,9 @@ async fn launch_resolved_game(
     state.append_log(
         Some(app),
         "info",
-        &format!(
+        &if result.pid == 0 {
+            format!("Hra otevřena v prohlížeči {} na {}.", result.browser_name, result.url)
+        } else { format!(
             "Spuštěn {} (PID {}) v režimu --app={} (profil: {:?}, FPS bez limitu: {}, bez VSync: {}, okno: {:?}).",
             result.browser_name,
             result.pid,
@@ -970,7 +1006,7 @@ async fn launch_resolved_game(
             result.benchmark_unbounded_fps,
             result.benchmark_disable_vsync,
             result.benchmark_window_size
-        ),
+        ) },
     );
     Ok(result)
 }
@@ -1770,6 +1806,7 @@ fn replace_case_insensitive_with(
     out
 }
 
+#[cfg_attr(unix, allow(dead_code))]
 fn sanitize_path_str_with(
     input: &str,
     local_app_data: Option<&str>,
@@ -1801,6 +1838,26 @@ fn sanitize_path_str_with(
     out
 }
 
+#[cfg_attr(windows, allow(dead_code))]
+fn sanitize_unix_paths(input: &str, home: Option<&str>, username: Option<&str>) -> String {
+    let mut out = input.to_string();
+    if let Some(home) = home.map(|h| h.trim_end_matches('/')).filter(|h| h.len() > 1) {
+        out = replace_case_insensitive_with(&out, home, "<HOME>", false);
+    }
+    if let Some(user) = username.map(str::trim).filter(|s| !s.is_empty()) {
+        out = replace_case_insensitive_with(&out, user, "<USER>", true);
+    }
+    out
+}
+
+#[cfg(unix)]
+fn sanitize_path_str(input: &str) -> String {
+    let home = std::env::var("HOME").ok();
+    let username = std::env::var("USER").ok();
+    sanitize_unix_paths(input, home.as_deref(), username.as_deref())
+}
+
+#[cfg(windows)]
 fn sanitize_path_str(input: &str) -> String {
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(|v| v.to_string_lossy().into_owned());
     let app_data = std::env::var_os("APPDATA").map(|v| v.to_string_lossy().into_owned());
@@ -1879,7 +1936,7 @@ async fn export_diagnostics_cmd(
         .collect();
 
     let payload = serde_json::json!({
-        "launcherVersion": env!("CARGO_PKG_VERSION"),
+        "launcherVersion": platform::LAUNCHER_VERSION,
         "exportedAt": chrono::Local::now().to_rfc3339(),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -1900,6 +1957,9 @@ async fn export_diagnostics_cmd(
         "browsers": {
             "chromeDetected": browsers.chrome_path.is_some(),
             "edgeDetected": browsers.edge_path.is_some(),
+            "braveDetected": browsers.brave_path.is_some(),
+            "arcDetected": browsers.arc_path.is_some(),
+            "safariDetected": browsers.safari_path.is_some(),
             "platform": browsers.platform,
         },
         "server": server_status.map(|s| serde_json::json!({
@@ -2413,6 +2473,21 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // Must be handled here: by the time of `ExitRequested` the window no longer exists.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                let minimize_to_tray = state
+                    .config
+                    .lock()
+                    .map(|c| c.minimize_to_tray_on_close)
+                    .unwrap_or(false);
+                if minimize_to_tray && !state.quitting.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_launcher_snapshot,
             update_config,
@@ -2475,21 +2550,8 @@ pub fn run() {
     };
 
     app.run(|app_handle, event| match event {
-        RunEvent::ExitRequested { api, code, .. } => {
+        RunEvent::ExitRequested { .. } => {
             let state = app_handle.state::<AppState>();
-            let quitting = state.quitting.load(Ordering::SeqCst);
-            let minimize_to_tray = state
-                .config
-                .lock()
-                .map(|c| c.minimize_to_tray_on_close)
-                .unwrap_or(false);
-            if minimize_to_tray && !quitting && code.is_none() {
-                if let Some(win) = app_handle.get_webview_window("main") {
-                    let _ = win.hide();
-                    api.prevent_exit();
-                    return;
-                }
-            }
             flush_active_play_session(&state, None);
             let srv = state.server.clone();
             tauri::async_runtime::block_on(async move {
@@ -2498,8 +2560,17 @@ pub fn run() {
                 }
             });
         }
+        // Clicking the Dock icon brings back a window hidden to the menu bar.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }
         RunEvent::Exit => {
             let state = app_handle.state::<AppState>();
+            state.close_isolated_browsers();
             flush_active_play_session(&state, None);
             let srv = state.server.clone();
             let build = state.active_build.clone();
@@ -2535,6 +2606,19 @@ mod tests {
         assert!(sanitized.contains("(dev build)"));
         assert!(!sanitized.contains(r"C:\Users\dev"));
         assert!(!sanitized.contains(r"C:\Users\Dev"));
+    }
+
+    #[test]
+    fn sanitize_unix_paths_hides_home_and_username() {
+        let out = sanitize_unix_paths(
+            "Chyba v /Users/roman/Library/Application Support/TidelandLauncher a /Volumes/roman/x",
+            Some("/Users/roman/"),
+            Some("roman"),
+        );
+        assert_eq!(
+            out,
+            "Chyba v <HOME>/Library/Application Support/TidelandLauncher a /Volumes/<USER>/x"
+        );
     }
 
     #[test]

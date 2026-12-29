@@ -13,6 +13,7 @@ import { Sidebar } from './components/Sidebar';
 import { StorageView } from './components/StorageView';
 import { VersionsView } from './components/VersionsView';
 import { CURRENT_TERMS_VERSION } from './types';
+import { isMac } from './utils/platform';
 import type {
   BuildStatusEvent,
   DownloadProgressEvent,
@@ -265,11 +266,14 @@ export function App() {
     };
   }, [loadSnapshot, handleCheckUpdates]);
 
+  const mac = isMac(snapshot?.browsers);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || (mac && e.metaKey);
       const tag = (e.target as HTMLElement | null)?.tagName ?? '';
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-      if (e.ctrlKey && e.key.toLowerCase() === 'l') {
+      if (mod && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         setLogsOpen((o) => !o);
       } else if (e.key === 'F5' && !inInput) {
@@ -277,7 +281,7 @@ export function App() {
         if (!checkingUpdates) {
           void handleCheckUpdates(true);
         }
-      } else if (e.ctrlKey && e.key.toLowerCase() === 'enter' && !inInput) {
+      } else if (mod && e.key.toLowerCase() === 'enter' && !inInput) {
         e.preventDefault();
         if (!buildRunning) {
           void handlePlay();
@@ -286,7 +290,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [buildRunning, checkingUpdates, handleCheckUpdates]);
+  }, [buildRunning, checkingUpdates, handleCheckUpdates, mac]);
 
   const showError = (err: unknown) => {
     const parsed = normalizeAppError(err);
@@ -384,8 +388,11 @@ export function App() {
     try {
       const selected = await openDialog({
         multiple: false,
-        title: 'Vyberte spustitelný soubor prohlížeče (.exe)',
-        filters: [{ name: 'Spustitelný soubor', extensions: ['exe'] }],
+        title: mac ? 'Vyberte aplikaci prohlížeče (.app)' : 'Vyberte spustitelný soubor prohlížeče (.exe)',
+        ...(mac ? { defaultPath: '/Applications' } : {}),
+        filters: mac
+          ? [{ name: 'Aplikace', extensions: ['app'] }]
+          : [{ name: 'Spustitelný soubor', extensions: ['exe'] }],
       });
       if (!selected || Array.isArray(selected)) return;
       await handleSaveConfig({
@@ -902,6 +909,7 @@ export function App() {
         effectivePort={effectivePort}
         friendMode={config.friendMode}
         developerMode={config.developerMode ?? false}
+        launcherVersion={snapshot?.launcherVersion ?? null}
       />
 
       <main className="workspace-column">

@@ -350,6 +350,7 @@ export function VersionsView({
               />
               <select
                 className="select"
+                style={{ flex: '0 1 180px' }}
                 aria-label="Filtrovat podle zdroje"
                 value={sourceFilter}
                 onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)}
@@ -362,6 +363,7 @@ export function VersionsView({
               </select>
               <select
                 className="select"
+                style={{ flex: '0 1 180px' }}
                 aria-label="Řadit verze"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
@@ -397,7 +399,7 @@ export function VersionsView({
                   className={`list-row ${isActive ? 'is-active' : ''}`}
                   style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', alignItems: 'center' }}>
+                  <div className="list-row-split">
                     <div className="list-row-main">
                       <div className="list-row-title">
                         <span>{ver.customLabel || ver.name}</span>
@@ -436,7 +438,7 @@ export function VersionsView({
                         )}
                       </div>
                     </div>
-                    <div className="list-row-actions" style={{ flexWrap: 'wrap' }}>
+                    <div className="list-row-actions">
                       {branchUpdate && !buildRunning && (
                         <button
                           type="button"
@@ -667,14 +669,7 @@ export function VersionsView({
                   className="list-row"
                   style={{ flexDirection: 'column', alignItems: 'stretch' }}
                 >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '14px',
-                    }}
-                  >
+                  <div className="list-row-split">
                     <div className="list-row-main">
                       <div className="list-row-title">
                         <span>{rel.name}</span>

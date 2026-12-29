@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import type {
   BenchmarkWindowSize,
-  BrowserChoice,
   BrowserDetection,
   DevRepoStatus,
   LauncherConfig,
   LaunchPreset,
   ProfileMode,
 } from '../types';
+import { browserChoices, isMac, opensPlainWindow } from '../utils/platform';
 
 interface SettingsViewProps {
   config: LauncherConfig;
@@ -62,6 +62,7 @@ export function SettingsView({
   onReopenWizard,
   onOpenFolder,
 }: SettingsViewProps) {
+  const mac = isMac(browsers);
   const [portInput, setPortInput] = useState(String(config.port));
   const [portError, setPortError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -272,14 +273,14 @@ export function SettingsView({
 
           <div className="toggle-row" style={{ marginTop: '12px' }}>
             <div>
-              <div className="field-label">Minimalizovat do oznamovací oblasti (System Tray) při zavření</div>
+              <div className="field-label">{mac ? 'Skrýt do řádku nabídek při zavření' : 'Minimalizovat do oznamovací oblasti (System Tray) při zavření'}</div>
               <div className="field-hint">
                 Při zavření okna zůstane launcher běžet v trayi; ukončit ho lze z kontextového menu.
               </div>
             </div>
             <input
               type="checkbox"
-              aria-label="Minimalizovat do oznamovací oblasti při zavření"
+              aria-label={mac ? 'Skrýt do řádku nabídek při zavření' : 'Minimalizovat do oznamovací oblasti při zavření'}
               className="toggle-checkbox"
               checked={config.minimizeToTrayOnClose ?? false}
               onChange={(e) => commitConfig({ minimizeToTrayOnClose: e.target.checked })}
@@ -290,7 +291,7 @@ export function SettingsView({
             <div>
               <div className="field-label">Systémová notifikace po dokončení buildu</div>
               <div className="field-hint">
-                Zobrazí upozornění Windows, pokud okno launcheru zrovna není aktivní.
+                Zobrazí upozornění {mac ? 'macOS' : 'Windows'}, pokud okno launcheru zrovna není aktivní.
               </div>
             </div>
             <input
@@ -400,8 +401,8 @@ export function SettingsView({
 
           {!config.friendMode && (
             <p className="field-hint" style={{ marginTop: '12px', marginBottom: 0 }}>
-              Klávesové zkratky: <code>Ctrl+L</code> Logy · <code>F5</code> Zkontrolovat aktualizace ·{' '}
-              <code>Ctrl+Enter</code> HRÁT
+              Klávesové zkratky: <code>{mac ? '⌘L' : 'Ctrl+L'}</code> Logy · <code>F5</code> Zkontrolovat aktualizace ·{' '}
+              <code>{mac ? '⌘Enter' : 'Ctrl+Enter'}</code> HRÁT
             </p>
           )}
         </section>
@@ -414,14 +415,7 @@ export function SettingsView({
           <div className="field-row">
             <span className="field-label">Prohlížeč pro režim --app</span>
             <div className="segmented" role="group" aria-label="Výběr prohlížeče">
-              {(
-                [
-                  ['auto', 'Auto'],
-                  ['chrome', 'Chrome'],
-                  ['edge', 'Edge'],
-                  ['custom', 'Vlastní'],
-                ] as Array<[BrowserChoice, string]>
-              ).map(([choice, label]) => (
+              {browserChoices(browsers).map(([choice, label]) => (
                 <button
                   key={choice}
                   type="button"
@@ -435,13 +429,21 @@ export function SettingsView({
             <div className="field-hint">
               Chrome: {browsers.chromePath ?? 'nenalezen'} · Edge:{' '}
               {browsers.edgePath ?? 'nenalezen'}
+              {mac &&
+                ` · Brave: ${browsers.bravePath ?? 'nenalezen'} · Arc: ${browsers.arcPath ?? 'nenalezen'} · Safari: ${browsers.safariPath ?? 'nenalezen'}`}
             </div>
+            {opensPlainWindow(config.browserChoice, browsers) && (
+              <div className="field-hint">
+                Arc a Safari neumí režim <code>--app</code>, oddělený profil ani benchmark přepínače.
+                Hra se otevře v běžném okně prohlížeče.
+              </div>
+            )}
           </div>
 
           {config.browserChoice === 'custom' && (
             <div className="field-row" style={{ marginTop: '10px' }}>
               <label className="field-label" htmlFor="custom-browser-input">
-                Cesta k vlastnímu prohlížeči (.exe)
+                Cesta k vlastnímu prohlížeči ({mac ? '.app' : '.exe'})
               </label>
               <div className="inline-group">
                 <input
@@ -450,7 +452,7 @@ export function SettingsView({
                   readOnly
                   className="input input-mono"
                   value={config.customBrowserPath ?? ''}
-                  placeholder="Vyberte spustitelný soubor .exe…"
+                  placeholder={mac ? 'Vyberte aplikaci .app…' : 'Vyberte spustitelný soubor .exe…'}
                 />
                 <button type="button" className="btn" onClick={onPickCustomBrowser}>
                   Vybrat…
@@ -489,7 +491,7 @@ export function SettingsView({
             <span className="field-hint">
               <strong>Systémový Chrome</strong> sdílí savy se stejným portem v běžném Chromu,
               zatímco <strong>Oddělený profil</strong> má vlastní čisté savy ve složce{' '}
-              <code>browser-profiles\isolated</code>.
+              <code>{mac ? 'browser-profiles/isolated' : 'browser-profiles\\isolated'}</code>.
             </span>
           </div>
 

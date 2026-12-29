@@ -19,7 +19,7 @@ const MAX_ZIP_TOTAL_BYTES: u64 = 1_073_741_824; // 1 GiB
 const MAX_ZIP_SINGLE_FILE_BYTES: u64 = 268_435_456; // 256 MiB
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/rsvora-bit/Tideland/releases?per_page=15";
-pub const LAUNCHER_USER_AGENT: &str = concat!("Tideland-Launcher/", env!("CARGO_PKG_VERSION"));
+pub const LAUNCHER_USER_AGENT: &str = concat!("Tideland-Launcher/", env!("TIDELAND_EDITION_VERSION"));
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 

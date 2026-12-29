@@ -7,6 +7,7 @@ interface SidebarProps {
   effectivePort: number;
   friendMode: boolean;
   developerMode: boolean;
+  launcherVersion: string | null;
 }
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: 'home' | 'versions' | 'storage' | 'benchmarks' | 'backups' | 'settings' }> = [
@@ -73,6 +74,7 @@ export function Sidebar({
   effectivePort,
   friendMode,
   developerMode,
+  launcherVersion,
 }: SidebarProps) {
   return (
     <aside className="sidebar" aria-label="Hlavní navigace">
@@ -86,7 +88,7 @@ export function Sidebar({
         </div>
         <div className="brand-text">
           <span className="brand-wordmark">TIDELAND</span>
-          <span className="brand-badge">LAUNCHER v0.5.2</span>
+          <span className="brand-badge">{launcherVersion ? `LAUNCHER v${launcherVersion}` : 'LAUNCHER'}</span>
         </div>
       </div>
 

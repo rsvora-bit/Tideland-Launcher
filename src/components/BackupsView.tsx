@@ -36,7 +36,7 @@ export function BackupsView({
 
   const backupsDirDisplay = dataDir
     ? `${dataDir}${dataDir.includes('/') ? '/' : '\\'}save-backups`
-    : '%LOCALAPPDATA%\\TidelandLauncher\\save-backups';
+    : 'save-backups';
 
   const handleCopySnippet = async () => {
     try {
