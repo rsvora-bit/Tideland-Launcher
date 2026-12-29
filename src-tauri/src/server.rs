@@ -619,9 +619,17 @@ mod tests {
 
         handle.stop().await;
 
-        // Verify port was truly released immediately after stop()
-        let rebound = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await;
-        assert!(rebound.is_ok(), "Port must be released after server stop");
+        // The OS may keep the closed HTTP connection in TIME_WAIT briefly.
+        let mut port_released = false;
+        for _ in 0..10 {
+            if let Ok(rebound) = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await {
+                drop(rebound);
+                port_released = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(port_released, "Port must be released after server stop");
     }
 
     #[tokio::test]

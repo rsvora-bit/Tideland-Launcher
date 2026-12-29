@@ -4,7 +4,7 @@ Desktopový launcher a testovací nástroj pro hru **[Tideland](https://github.c
 
 | Edice | Systém | Balíčky | Stav |
 | --- | --- | --- | --- |
-| **Windows `v0.5.2`** | Windows 10/11 (x64) | `.exe`, `.msi` | [vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2) |
+| **Windows `v0.6.0`** | Windows 10/11 (x64) | `.exe`, `.msi` | vývojová větev, nevydáno (poslední veřejná verze je [v0.5.2](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2)) |
 | **macOS `v1.0`** | macOS 11 a novější (Apple Silicon i Intel) | `.dmg`, `.app` | hotovo ve zdrojovém kódu, vydání se připravuje |
 
 Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
@@ -41,12 +41,22 @@ Balíček `Tideland.Launcher_1.0.0_universal.dmg` se na GitHub Releases objeví 
 
 ### Git a Node.js
 
-Launcher sestavuje větve hry přímo na tvém počítači a potřebuje k tomu **Git** a **Node.js 20 nebo novější**. Pro spouštění hotových `.zip` buildů nutné nejsou.
+Pro běžné hraní launcher používá ZIP asset vydání hry. Aktuální veřejná vydání Tidelandu ale žádný ZIP asset neobsahují, takže přímé stažení stabilního buildu zatím není k dispozici. Vývojové větve lze sestavit v režimu pro vývojáře pomocí **Gitu** a **Node.js 20 nebo novější**.
 
 | | Windows | macOS |
 | --- | --- | --- |
 | Git | [git-scm.com](https://git-scm.com/) | v Terminálu `xcode-select --install` |
 | Node.js 20+ | [nodejs.org](https://nodejs.org/) | [nodejs.org](https://nodejs.org/), Homebrew, nvm, fnm, Volta, asdf nebo mise |
+
+## Bezpečnost aktualizací
+
+Stažení hry ověřuje SHA-256 z GitHub Releases, pokud jej release poskytuje. ZIP se před instalací kontroluje proti nebezpečným cestám a limitům velikosti. Aktualizace stejné vývojové větve nahrazuje nepřipnutý spravovaný slot a zachovává jeho ID. Připnuté verze a samostatné instalace zůstávají nedotčené.
+
+Launcher kontroluje vydání odpovídající systému a architektuře a nabídne otevření konkrétního instalačního balíčku. Plně automatická instalace launcheru zůstává vypnutá do nastavení podpisů Tauri Updateru. Vyžaduje soukromý klíč uložený v GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY`, volitelně `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, a odpovídající veřejný klíč v konfiguraci. Soukromý klíč do repozitáře nepatří.
+
+## ZIP assety hry
+
+Pro běžné instalace musí CI repozitáře Tideland připojit ke každému stabilnímu vydání archiv webové distribuce jako `.zip` asset a jeho SHA-256 uvést v GitHub asset digestu nebo přiloženém kontrolním součtu. Launcher umí stahovat vývojové větve jako lokální build, ale tuto cestu ponechává v režimu pro vývojáře.
 
 ## Ukázky rozhraní
 

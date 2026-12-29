@@ -27,6 +27,7 @@ interface HomeViewProps {
   onSelectSource: (source: string) => void;
   onCheckUpdates: () => void;
   onBuildBranch: (branch: string) => void;
+  onDownloadRelease: (release: import('../types').GithubReleaseInfo) => void;
   onGoToVersions: () => void;
   onOpenReleaseUrl: (url: string) => void;
   onApplyPreset: (preset: import('../types').LaunchPreset) => void;
@@ -48,6 +49,7 @@ export function HomeView({
   onSelectSource,
   onCheckUpdates,
   onBuildBranch,
+  onDownloadRelease,
   onGoToVersions,
   onOpenReleaseUrl,
   onApplyPreset,
@@ -102,12 +104,12 @@ export function HomeView({
     [versions, latestMainVersion, latestDevBranchVersion]
   );
 
-  const remoteMainBranch = useMemo(
-    () => lastUpdates?.remoteBranches.find((b) => b.isMain)?.name ?? 'main',
-    [lastUpdates]
-  );
   const remoteDevBranch = useMemo(
     () => lastUpdates?.remoteBranches.find((b) => b.name.startsWith('dev/'))?.name ?? null,
+    [lastUpdates]
+  );
+  const latestStableRelease = useMemo(
+    () => lastUpdates?.releases.find((release) => !release.prerelease && release.zipAsset) ?? null,
     [lastUpdates]
   );
 
@@ -220,12 +222,9 @@ export function HomeView({
       <section
         className="glass-card hero-card"
         style={{
-          background:
-            activeVersion?.branch === 'main'
-              ? 'linear-gradient(135deg, rgba(16, 36, 34, 0.92), rgba(16, 29, 26, 0.86))'
-              : activeVersion?.branch?.startsWith('dev/')
-                ? 'linear-gradient(135deg, rgba(42, 29, 20, 0.90), rgba(16, 29, 26, 0.86))'
-                : undefined,
+          backgroundImage: 'linear-gradient(90deg, rgba(8, 18, 16, 0.94) 0%, rgba(8, 18, 16, 0.80) 52%, rgba(8, 18, 16, 0.30) 100%), url("/tideland-coast.webp")',
+          backgroundSize: 'cover',
+          backgroundPosition: 'center 55%',
         }}
       >
         <div className="hero-top-row">
@@ -410,16 +409,22 @@ export function HomeView({
         {!isInstalledReady && !buildRunning && (
           <div className="empty-state" style={{ marginTop: '4px' }}>
             <strong>Vybraný kanál ještě není nainstalovaný</strong>
-            <span>Vyber si jednu z možností a launcher hru sám připraví:</span>
+            <span>Stabilní vydání stáhneš přímo tady. Vývojovou větev lze připravit v režimu pro vývojáře.</span>
             <div className="inline-group" style={{ marginTop: '10px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-sea"
-                onClick={() => onBuildBranch(remoteMainBranch)}
-              >
-                Stáhnout / sestavit Main
-              </button>
-              {!config.friendMode && remoteDevBranch && (
+              {latestStableRelease ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => onDownloadRelease(latestStableRelease)}
+                >
+                  Stáhnout {latestStableRelease.tagName}
+                </button>
+              ) : (
+                <span className="field-hint">
+                  Pro stabilní vydání zatím není dostupný instalační ZIP. Zkus později nebo použij Knihovnu verzí.
+                </span>
+              )}
+              {devMode && !config.friendMode && remoteDevBranch && (
                 <button
                   type="button"
                   className="btn btn-sea"
@@ -429,7 +434,7 @@ export function HomeView({
                 </button>
               )}
               <button type="button" className="btn" onClick={onGoToVersions}>
-                Vybrat starší verzi (.zip / Release)
+                Knihovna verzí
               </button>
             </div>
           </div>

@@ -68,6 +68,8 @@ export function App() {
   const [banner, setBanner] = useState<{ kind: 'error' | 'success' | 'warn'; text: string } | null>(
     null
   );
+  const [launcherUpdate, setLauncherUpdate] = useState<import('./types').LauncherUpdateInfo | null>(null);
+  const [launcherUpdateDismissed, setLauncherUpdateDismissed] = useState(false);
   const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
 
   const [logsOpen, setLogsOpen] = useState(false);
@@ -152,14 +154,13 @@ export function App() {
     try {
       const res = await launcherApi.checkUpdates(force);
       setUpdates(res);
+      if (res.launcherUpdate?.updateAvailable) {
+        setLauncherUpdate(res.launcherUpdate);
+        setLauncherUpdateDismissed(false);
+      }
       if (force) {
         const pendingBranches = res.branchUpdates.filter((b) => b.updateAvailable);
-        if (res.launcherUpdate?.updateAvailable) {
-          setBanner({
-            kind: 'warn',
-            text: `Vyšla nová verze Tideland Launcheru (${res.launcherUpdate.latestTag}).`,
-          });
-        } else if (res.gitError && pendingBranches.length === 0) {
+        if (res.gitError && pendingBranches.length === 0) {
           setBanner({ kind: 'error', text: res.gitError });
         } else if (res.releasesError && res.releases.length === 0) {
           setBanner({ kind: 'warn', text: res.releasesError });
@@ -198,7 +199,14 @@ export function App() {
     void loadSnapshot({ silent: false }).then(() => {
       if (!initialUpdateCheckRanRef.current) {
         initialUpdateCheckRanRef.current = true;
-        void handleCheckUpdates(false);
+        const key = 'tideland-launcher:last-update-check';
+        let lastCheck = 0;
+        try { lastCheck = Number(window.localStorage.getItem(key) ?? 0); } catch { /* storage can be disabled */ }
+        if (!Number.isFinite(lastCheck) || Date.now() - lastCheck > 12 * 60 * 60 * 1000) {
+          void handleCheckUpdates(false).finally(() => {
+            try { window.localStorage.setItem(key, String(Date.now())); } catch { /* offline/private storage */ }
+          });
+        }
       }
     });
   }, [loadSnapshot, handleCheckUpdates]);
@@ -876,30 +884,7 @@ export function App() {
         {backdropUrl && <img className="backdrop-photo" src={backdropUrl} alt="" />}
         <div className="backdrop-grid" />
         <div className="backdrop-scrim" />
-        <FirstRunWizard
-        open={
-          Boolean(snapshot) &&
-          (wizardManualOpen ||
-            !config.firstRunCompleted ||
-            config.termsAcceptedVersion !== CURRENT_TERMS_VERSION)
-        }
-        config={config}
-        dataDir={snapshot?.dataDir ?? ''}
-        browsers={
-          snapshot?.browsers ?? {
-            chromePath: null,
-            edgePath: null,
-            platform: 'windows',
-            stageNote: null,
-          }
-        }
-        onComplete={async (patch) => {
-          await handleSaveConfig({ ...config, ...patch });
-          setWizardManualOpen(false);
-          setActiveTab('home');
-        }}
-        onOpenDocs={handleOpenReleaseUrl}
-      />
+
     </div>
 
       <Sidebar
@@ -920,56 +905,28 @@ export function App() {
               <button type="button" className="btn" onClick={() => setBanner(null)}>
                 Zavřít
               </button>
-              <FirstRunWizard
-        open={
-          Boolean(snapshot) &&
-          (wizardManualOpen ||
-            !config.firstRunCompleted ||
-            config.termsAcceptedVersion !== CURRENT_TERMS_VERSION)
-        }
-        config={config}
-        dataDir={snapshot?.dataDir ?? ''}
-        browsers={
-          snapshot?.browsers ?? {
-            chromePath: null,
-            edgePath: null,
-            platform: 'windows',
-            stageNote: null,
-          }
-        }
-        onComplete={async (patch) => {
-          await handleSaveConfig({ ...config, ...patch });
-          setWizardManualOpen(false);
-          setActiveTab('home');
-        }}
-        onOpenDocs={handleOpenReleaseUrl}
-      />
+
     </div>
-            <FirstRunWizard
-        open={
-          Boolean(snapshot) &&
-          (wizardManualOpen ||
-            !config.firstRunCompleted ||
-            config.termsAcceptedVersion !== CURRENT_TERMS_VERSION)
-        }
-        config={config}
-        dataDir={snapshot?.dataDir ?? ''}
-        browsers={
-          snapshot?.browsers ?? {
-            chromePath: null,
-            edgePath: null,
-            platform: 'windows',
-            stageNote: null,
-          }
-        }
-        onComplete={async (patch) => {
-          await handleSaveConfig({ ...config, ...patch });
-          setWizardManualOpen(false);
-          setActiveTab('home');
-        }}
-        onOpenDocs={handleOpenReleaseUrl}
-      />
+
     </div>
+        )}
+        {launcherUpdate && !launcherUpdateDismissed && (
+          <div style={{ padding: '14px 26px 0', flexShrink: 0 }}>
+            <section className="banner banner-warn" role="status" style={{ alignItems: 'flex-start' }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <strong>Nová verze launcheru {launcherUpdate.latestTag}</strong>
+                <p className="field-hint" style={{ margin: '5px 0 0' }}>
+                  {launcherUpdate.releaseNotes.trim().slice(0, 500) || 'Instalační balíček pro tento systém je připraven.'}
+                </p>
+              </div>
+              <button type="button" className="btn btn-primary" onClick={() => void handleOpenReleaseUrl(launcherUpdate.installerUrl)}>
+                Aktualizovat
+              </button>
+              <button type="button" className="btn" onClick={() => setLauncherUpdateDismissed(true)}>
+                Později
+              </button>
+            </section>
+          </div>
         )}
 
         <div className="viewport-scroll">
@@ -989,6 +946,7 @@ export function App() {
               onSelectSource={handleSelectSource}
               onCheckUpdates={() => void handleCheckUpdates(true)}
               onBuildBranch={handleBuildBranch}
+              onDownloadRelease={(release) => void handleDownloadRelease(release)}
               onGoToVersions={() => setActiveTab('versions')}
               onOpenReleaseUrl={handleOpenReleaseUrl}
               onApplyPreset={(preset) => {
@@ -1125,6 +1083,9 @@ export function App() {
               buildRunning={buildRunning}
               dataDir={snapshot?.dataDir ?? ''}
               isolatedProfileDir={snapshot?.isolatedProfileDir ?? ''}
+              launcherVersion={snapshot?.launcherVersion ?? '—'}
+              launcherUpdate={launcherUpdate}
+              checkingUpdates={checkingUpdates}
               onSaveConfig={handleSaveConfig}
               onPickDevRepo={handlePickDevRepo}
               onPickCustomBrowser={handlePickCustomBrowser}
@@ -1136,32 +1097,10 @@ export function App() {
               onImportConfig={() => void handleImportConfig()}
               onReopenWizard={() => setWizardManualOpen(true)}
               onOpenFolder={handleOpenFolder}
+              onCheckUpdates={() => void handleCheckUpdates(true)}
             />
           )}
-          <FirstRunWizard
-        open={
-          Boolean(snapshot) &&
-          (wizardManualOpen ||
-            !config.firstRunCompleted ||
-            config.termsAcceptedVersion !== CURRENT_TERMS_VERSION)
-        }
-        config={config}
-        dataDir={snapshot?.dataDir ?? ''}
-        browsers={
-          snapshot?.browsers ?? {
-            chromePath: null,
-            edgePath: null,
-            platform: 'windows',
-            stageNote: null,
-          }
-        }
-        onComplete={async (patch) => {
-          await handleSaveConfig({ ...config, ...patch });
-          setWizardManualOpen(false);
-          setActiveTab('home');
-        }}
-        onOpenDocs={handleOpenReleaseUrl}
-      />
+
     </div>
 
         <LogDrawer
@@ -1326,80 +1265,11 @@ export function App() {
               >
                 Pokračovat rovnou
               </button>
-              <FirstRunWizard
-        open={
-          Boolean(snapshot) &&
-          (wizardManualOpen ||
-            !config.firstRunCompleted ||
-            config.termsAcceptedVersion !== CURRENT_TERMS_VERSION)
-        }
-        config={config}
-        dataDir={snapshot?.dataDir ?? ''}
-        browsers={
-          snapshot?.browsers ?? {
-            chromePath: null,
-            edgePath: null,
-            platform: 'windows',
-            stageNote: null,
-          }
-        }
-        onComplete={async (patch) => {
-          await handleSaveConfig({ ...config, ...patch });
-          setWizardManualOpen(false);
-          setActiveTab('home');
-        }}
-        onOpenDocs={handleOpenReleaseUrl}
-      />
+
     </div>
-            <FirstRunWizard
-        open={
-          Boolean(snapshot) &&
-          (wizardManualOpen ||
-            !config.firstRunCompleted ||
-            config.termsAcceptedVersion !== CURRENT_TERMS_VERSION)
-        }
-        config={config}
-        dataDir={snapshot?.dataDir ?? ''}
-        browsers={
-          snapshot?.browsers ?? {
-            chromePath: null,
-            edgePath: null,
-            platform: 'windows',
-            stageNote: null,
-          }
-        }
-        onComplete={async (patch) => {
-          await handleSaveConfig({ ...config, ...patch });
-          setWizardManualOpen(false);
-          setActiveTab('home');
-        }}
-        onOpenDocs={handleOpenReleaseUrl}
-      />
+
     </div>
-          <FirstRunWizard
-        open={
-          Boolean(snapshot) &&
-          (wizardManualOpen ||
-            !config.firstRunCompleted ||
-            config.termsAcceptedVersion !== CURRENT_TERMS_VERSION)
-        }
-        config={config}
-        dataDir={snapshot?.dataDir ?? ''}
-        browsers={
-          snapshot?.browsers ?? {
-            chromePath: null,
-            edgePath: null,
-            platform: 'windows',
-            stageNote: null,
-          }
-        }
-        onComplete={async (patch) => {
-          await handleSaveConfig({ ...config, ...patch });
-          setWizardManualOpen(false);
-          setActiveTab('home');
-        }}
-        onOpenDocs={handleOpenReleaseUrl}
-      />
+
     </div>
       )}
       <FirstRunWizard

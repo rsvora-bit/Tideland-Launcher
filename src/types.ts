@@ -178,6 +178,8 @@ export interface LauncherUpdateInfo {
   latestTag: string;
   htmlUrl: string;
   updateAvailable: boolean;
+  releaseNotes: string;
+  installerUrl: string;
 }
 
 export interface UpdateCheckResult {

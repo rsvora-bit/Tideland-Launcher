@@ -2276,6 +2276,11 @@ async fn get_hero_backdrop(state: State<'_, AppState>) -> Result<Option<String>,
 }
 
 #[tauri::command]
+async fn fetch_diff_preview(url: String) -> Result<String, AppError> {
+    versions::fetch_trusted_diff_preview(&url).await
+}
+
+#[tauri::command]
 async fn get_logs(state: State<'_, AppState>) -> Result<Vec<LogEntry>, AppError> {
     let guard = state
         .logs
@@ -2536,6 +2541,7 @@ pub fn run() {
             open_folder,
             open_release_url,
             get_hero_backdrop,
+            fetch_diff_preview,
             get_logs,
             clear_logs,
             parse_release_notes,

@@ -1,5 +1,6 @@
 use crate::config::is_safe_identifier;
 use crate::error::AppError;
+use base64::Engine;
 use chrono::Local;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use std::fs;
 use std::io::{Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
@@ -22,6 +24,88 @@ const GITHUB_RELEASES_URL: &str =
 pub const LAUNCHER_USER_AGENT: &str = concat!("Tideland-Launcher/", env!("TIDELAND_EDITION_VERSION"));
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static VERSION_REPLACE_LOCK: StdMutex<()> = StdMutex::new(());
+
+const REPLACE_IN_PROGRESS: &str = ".replace-in-progress";
+const REPLACE_COMMITTED: &str = ".replace-committed";
+const REPLACE_OLD_DIST: &str = ".replace-old-dist";
+const REPLACE_TEMP_DIST: &str = ".replace-tmp-dist";
+const REPLACE_META_BACKUP: &str = ".replace-meta-backup";
+const REPLACE_MANIFEST_BACKUP: &str = ".replace-manifest-backup";
+const REPLACE_NO_MANIFEST: &str = ".replace-no-manifest";
+
+fn write_synced_file(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    let mut file = fs::File::create(path)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit transakční soubor aktualizace.", err))?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|err| AppError::io("Nepodařilo se uložit transakční soubor aktualizace.", err))
+}
+
+fn recover_interrupted_version_replacements(versions_root: &Path) -> Result<(), AppError> {
+    if !versions_root.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(versions_root)
+        .map_err(|err| AppError::io("Nepodařilo se obnovit knihovnu verzí.", err))?
+    {
+        let entry = entry.map_err(|err| AppError::io("Nepodařilo se načíst složku verze.", err))?;
+        let version_dir = entry.path();
+        if !version_dir.is_dir() {
+            continue;
+        }
+        let in_progress = version_dir.join(REPLACE_IN_PROGRESS);
+        let committed = version_dir.join(REPLACE_COMMITTED);
+        let old_dist = version_dir.join(REPLACE_OLD_DIST);
+        let target_dist = version_dir.join("dist");
+        if in_progress.is_file() {
+            if committed.is_file() {
+                if old_dist.exists() {
+                    fs::remove_dir_all(&old_dist).map_err(|err| {
+                        AppError::io("Nepodařilo se uklidit starou distribuci po aktualizaci.", err)
+                    })?;
+                }
+            } else if old_dist.exists() {
+                if target_dist.exists() {
+                    fs::remove_dir_all(&target_dist).map_err(|err| {
+                        AppError::io("Nepodařilo se vrátit původní distribuci.", err)
+                    })?;
+                }
+                fs::rename(&old_dist, &target_dist).map_err(|err| {
+                    AppError::io("Nepodařilo se obnovit původní distribuci.", err)
+                })?;
+                let meta_backup = version_dir.join(REPLACE_META_BACKUP);
+                if meta_backup.is_file() {
+                    fs::copy(&meta_backup, version_dir.join("meta.json")).map_err(|err| {
+                        AppError::io("Nepodařilo se obnovit metadata původní verze.", err)
+                    })?;
+                }
+                let manifest_backup = version_dir.join(REPLACE_MANIFEST_BACKUP);
+                if manifest_backup.is_file() {
+                    fs::copy(&manifest_backup, version_dir.join("manifest.json")).map_err(|err| {
+                        AppError::io("Nepodařilo se obnovit manifest původní verze.", err)
+                    })?;
+                } else if version_dir.join(REPLACE_NO_MANIFEST).is_file() {
+                    let _ = fs::remove_file(version_dir.join("manifest.json"));
+                }
+            }
+        }
+        for marker in [
+            REPLACE_IN_PROGRESS,
+            REPLACE_COMMITTED,
+            REPLACE_META_BACKUP,
+            REPLACE_MANIFEST_BACKUP,
+            REPLACE_NO_MANIFEST,
+        ] {
+            let _ = fs::remove_file(version_dir.join(marker));
+        }
+        let temp_dist = version_dir.join(REPLACE_TEMP_DIST);
+        if temp_dist.exists() {
+            let _ = fs::remove_dir_all(temp_dist);
+        }
+    }
+    Ok(())
+}
 
 fn next_unique_tag() -> String {
     format!(
@@ -214,6 +298,129 @@ pub struct GithubReleaseInfo {
     pub installed_version_id: Option<String>,
 }
 
+const MAX_DIFF_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+
+fn is_trusted_diff_preview_url(url: &Url) -> bool {
+    let path = url.path();
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && ((url.host_str() == Some("raw.githubusercontent.com")
+            && path.starts_with("/rsvora-bit/Tideland/"))
+            || (url.host_str() == Some("github.com")
+                && path.starts_with("/rsvora-bit/Tideland/releases/download/")))
+}
+
+fn is_allowed_diff_preview_redirect(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(
+            url.host_str(),
+            Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
+        )
+}
+
+pub async fn fetch_trusted_diff_preview(raw_url: &str) -> Result<String, AppError> {
+    let url = Url::parse(raw_url)
+        .map_err(|err| AppError::invalid_input("Neplatný odkaz náhledu.", err.to_string()))?;
+    if !is_trusted_diff_preview_url(&url) {
+        return Err(AppError::invalid_input(
+            "Náhled lze načíst pouze z oficiálního repozitáře Tideland.",
+            raw_url.to_string(),
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|err| AppError::io("Nepodařilo se připravit stažení náhledu.", err))?;
+    let mut response = client
+        .get(url.clone())
+        .header(reqwest::header::ACCEPT, "image/png,image/jpeg,image/webp")
+        .send()
+        .await
+        .map_err(|err| AppError::io("Náhled změn se nepodařilo stáhnout.", err))?;
+    if response.status().is_redirection() {
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| AppError::invalid_input("Přesměrování náhledu je neplatné.", "missing Location"))?;
+        let target = url.join(location)
+            .map_err(|err| AppError::invalid_input("Přesměrování náhledu je neplatné.", err.to_string()))?;
+        if !is_allowed_diff_preview_redirect(&target) {
+            return Err(AppError::invalid_input(
+                "Přesměrování náhledu míří mimo důvěryhodné CDN GitHubu.",
+                target.host_str().unwrap_or("unknown host").to_string(),
+            ));
+        }
+        response = client
+            .get(target)
+            .header(reqwest::header::ACCEPT, "image/png,image/jpeg,image/webp")
+            .send()
+            .await
+            .map_err(|err| AppError::io("Náhled změn se nepodařilo stáhnout.", err))?;
+    }
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|size| size > MAX_DIFF_PREVIEW_BYTES as u64)
+    {
+        return Err(AppError::invalid_input(
+            "Náhled má nepodporovaný stav nebo překračuje limit 2 MB.",
+            response.status().to_string(),
+        ));
+    }
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp") {
+        return Err(AppError::invalid_input(
+            "Náhled není PNG, JPEG ani WebP obrázek.",
+            mime,
+        ));
+    }
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|err| AppError::io("Náhled změn se nepodařilo přečíst.", err))?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_DIFF_PREVIEW_BYTES {
+            return Err(AppError::invalid_input(
+                "Náhled překračuje limit 2 MB.",
+                format!("more than {MAX_DIFF_PREVIEW_BYTES} bytes"),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err(AppError::invalid_input("Náhled je prázdný.", "0 bytes".to_string()));
+    }
+    let valid_signature = match mime.as_str() {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    };
+    if !valid_signature {
+        return Err(AppError::invalid_input(
+            "Obsah náhledu neodpovídá deklarovanému typu obrázku.",
+            mime,
+        ));
+    }
+    Ok(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadProgressEvent {
@@ -260,6 +467,14 @@ fn parse_sha256_digest(raw: Option<&str>) -> Option<String> {
 }
 
 pub fn list_installed_versions(versions_root: &Path) -> Result<Vec<InstalledVersion>, AppError> {
+    let _replace_guard = VERSION_REPLACE_LOCK.lock().map_err(|_| {
+        AppError::new(
+            "LOCK_ERROR",
+            "Knihovna verzí je dočasně nedostupná.",
+            "Version replacement lock is poisoned",
+        )
+    })?;
+    recover_interrupted_version_replacements(versions_root)?;
     if !versions_root.exists() {
         return Ok(Vec::new());
     }
@@ -837,7 +1052,7 @@ pub fn create_baseline_manifest(
 pub fn find_replaceable_branch_slot(
     versions_root: &Path,
     branch: &str,
-    commit_sha: &str,
+    _commit_sha: &str,
     active_server_root: Option<&Path>,
 ) -> Option<InstalledVersion> {
     let installed = list_installed_versions(versions_root).ok()?;
@@ -846,9 +1061,6 @@ pub fn find_replaceable_branch_slot(
         !v.pinned
             && v.source == VersionSource::Branch
             && v.branch.as_deref() == Some(branch)
-            && v.commit_sha
-                .as_deref()
-                .is_some_and(|s| crate::branches::same_commit_sha(s, commit_sha))
             && match &canon_server {
                 Some(srv) => fs::canonicalize(&v.dist_path).ok().as_ref() != Some(srv),
                 None => true,
@@ -866,12 +1078,20 @@ pub fn replace_version_dist_preserving_meta(
     new_changelog_snapshot: Option<String>,
     new_checksum_status: Option<String>,
 ) -> Result<InstalledVersion, AppError> {
+    let _replace_guard = VERSION_REPLACE_LOCK.lock().map_err(|_| {
+        AppError::new(
+            "LOCK_ERROR",
+            "Aktualizace instalace je dočasně nedostupná.",
+            "Version replacement lock is poisoned",
+        )
+    })?;
     if !is_safe_identifier(id) {
         return Err(AppError::invalid_input(
             "Neplatný identifikátor verze.",
             id.to_string(),
         ));
     }
+    recover_interrupted_version_replacements(versions_root)?;
     let version_dir = versions_root.join(id);
     let meta_path = version_dir.join("meta.json");
     if !meta_path.is_file() {
@@ -889,7 +1109,17 @@ pub fn replace_version_dist_preserving_meta(
         })?;
 
     let size_bytes = compute_dir_size(source_dist)?;
-    let tmp_dist = version_dir.join(format!(".tmp-dist-{}", next_unique_tag()));
+    let tmp_dist = version_dir.join(REPLACE_TEMP_DIST);
+    let old_dist = version_dir.join(REPLACE_OLD_DIST);
+    let meta_backup = version_dir.join(REPLACE_META_BACKUP);
+    let manifest_backup = version_dir.join(REPLACE_MANIFEST_BACKUP);
+    let no_manifest = version_dir.join(REPLACE_NO_MANIFEST);
+    let in_progress = version_dir.join(REPLACE_IN_PROGRESS);
+    let committed = version_dir.join(REPLACE_COMMITTED);
+    if tmp_dist.exists() {
+        fs::remove_dir_all(&tmp_dist)
+            .map_err(|err| AppError::io("Nepodařilo se vyčistit předchozí dočasný build.", err))?;
+    }
     if move_source {
         fs::rename(source_dist, &tmp_dist)
             .map_err(|err| AppError::io("Nepodařilo se přesunout nový dist/.", err))?;
@@ -898,27 +1128,41 @@ pub fn replace_version_dist_preserving_meta(
     }
 
     let target_dist = version_dir.join("dist");
-    let old_dist = version_dir.join(format!(".old-dist-{}", next_unique_tag()));
+    let original_meta = fs::read(&meta_path)
+        .map_err(|err| AppError::io("Nepodařilo se připravit zálohu metadat.", err))?;
+    write_synced_file(&meta_backup, &original_meta)?;
+    let manifest_path = version_dir.join("manifest.json");
+    if manifest_path.is_file() {
+        let original_manifest = fs::read(&manifest_path)
+            .map_err(|err| AppError::io("Nepodařilo se připravit zálohu manifestu.", err))?;
+        write_synced_file(&manifest_backup, &original_manifest)?;
+    } else {
+        write_synced_file(&no_manifest, b"1")?;
+    }
+    if let Err(err) = write_synced_file(&in_progress, b"replace") {
+        let _ = fs::remove_dir_all(&tmp_dist);
+        let _ = fs::remove_file(&meta_backup);
+        let _ = fs::remove_file(&manifest_backup);
+        let _ = fs::remove_file(&no_manifest);
+        return Err(err);
+    }
     if target_dist.exists() {
         fs::rename(&target_dist, &old_dist)
-            .map_err(|err| AppError::io("Nepodařilo se připravit výměnu složky dist/.", err))?;
+            .map_err(|err| {
+                let _ = recover_interrupted_version_replacements(versions_root);
+                AppError::io("Nepodařilo se připravit výměnu složky dist/.", err)
+            })?;
     }
 
     if let Err(err) = fs::rename(&tmp_dist, &target_dist) {
-        if old_dist.exists() {
-            let _ = fs::rename(&old_dist, &target_dist);
-        }
-        let _ = fs::remove_dir_all(&tmp_dist);
+        let _ = recover_interrupted_version_replacements(versions_root);
         return Err(AppError::io("Nepodařilo se aktivovat nový dist/.", err));
     }
 
     let (file_count, _) = match generate_and_write_manifest(&version_dir) {
         Ok(res) => res,
         Err(err) => {
-            if old_dist.exists() {
-                let _ = fs::remove_dir_all(&target_dist);
-                let _ = fs::rename(&old_dist, &target_dist);
-            }
+            let _ = recover_interrupted_version_replacements(versions_root);
             return Err(err);
         }
     };
@@ -941,16 +1185,15 @@ pub fn replace_version_dist_preserving_meta(
     }
 
     if let Err(err) = write_version_meta_atomic(&version_dir, &meta) {
-        if old_dist.exists() {
-            let _ = fs::remove_dir_all(&target_dist);
-            let _ = fs::rename(&old_dist, &target_dist);
-        }
+        let _ = recover_interrupted_version_replacements(versions_root);
         return Err(err);
     }
 
-    if old_dist.exists() {
-        let _ = fs::remove_dir_all(&old_dist);
+    if let Err(err) = write_synced_file(&committed, b"committed") {
+        let _ = recover_interrupted_version_replacements(versions_root);
+        return Err(err);
     }
+    recover_interrupted_version_replacements(versions_root)?;
 
     Ok(InstalledVersion {
         id: meta.id,
@@ -2249,6 +2492,25 @@ mod tests {
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
 
+    #[test]
+    fn diff_previews_are_limited_to_official_https_repository_paths() {
+        assert!(is_trusted_diff_preview_url(
+            &Url::parse("https://raw.githubusercontent.com/rsvora-bit/Tideland/main/docs/preview.webp").unwrap()
+        ));
+        assert!(is_trusted_diff_preview_url(
+            &Url::parse("https://github.com/rsvora-bit/Tideland/releases/download/v1/preview.png").unwrap()
+        ));
+        assert!(!is_trusted_diff_preview_url(
+            &Url::parse("https://raw.githubusercontent.com/attacker/Tideland/main/preview.png").unwrap()
+        ));
+        assert!(!is_trusted_diff_preview_url(
+            &Url::parse("http://raw.githubusercontent.com/rsvora-bit/Tideland/main/preview.png").unwrap()
+        ));
+        assert!(!is_trusted_diff_preview_url(
+            &Url::parse("https://github.com/rsvora-bit/Tideland.evil/releases/download/v1/preview.png").unwrap()
+        ));
+    }
+
     fn write_test_zip(path: &Path, entries: &[(&str, &[u8])]) {
         let file = fs::File::create(path).expect("create zip");
         let mut writer = ZipWriter::new(file);
@@ -2640,8 +2902,9 @@ mod tests {
         .expect("update meta");
         record_version_play_start(&versions_root, &installed.id).expect("play");
 
-        let found = find_replaceable_branch_slot(&versions_root, "main", "abc1234567", None);
-        assert!(found.is_some());
+        // A managed slot belongs to the branch, so a newer commit reuses its stable ID.
+        let found = find_replaceable_branch_slot(&versions_root, "main", "def7654321", None);
+        assert_eq!(found.as_ref().map(|version| version.id.as_str()), Some(installed.id.as_str()));
 
         fs::write(src_dist.join("index.html"), "<html>v2</html>").expect("write v2");
         let replaced = replace_version_dist_preserving_meta(
@@ -2649,7 +2912,7 @@ mod tests {
             &installed.id,
             &src_dist,
             false,
-            Some("abc1234567".to_string()),
+            Some("def7654321".to_string()),
             None,
             None,
             Some("manifest".to_string()),
@@ -2658,9 +2921,58 @@ mod tests {
         assert_eq!(replaced.id, installed.id);
         assert_eq!(replaced.custom_label.as_deref(), Some("Moje poznamka"));
         assert_eq!(replaced.play_count, 1);
+        assert_eq!(replaced.commit_sha.as_deref(), Some("def7654321"));
 
         set_version_pinned(&versions_root, &installed.id, true).expect("pin");
         assert!(find_replaceable_branch_slot(&versions_root, "main", "abc1234567", None).is_none());
+    }
+
+    #[test]
+    fn interrupted_branch_replacement_rolls_back_on_next_library_read() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let src_dist = dir.path().join("src_dist");
+        fs::create_dir_all(&src_dist).expect("mkdir source");
+        fs::write(src_dist.join("index.html"), "previous build").expect("source file");
+        let installed = install_dist_dir_as_version(
+            &src_dist,
+            &versions_root,
+            "main-managed",
+            VersionInstallOptions {
+                display_name: Some("Main".to_string()),
+                version_label: Some("0.6.0".to_string()),
+                source: VersionSource::Branch,
+                release_tag: None,
+                asset_name: None,
+                branch: Some("main".to_string()),
+                commit_sha: Some("oldsha123456".to_string()),
+                commit_message: None,
+                commit_date: None,
+                pinned: false,
+                release_notes: None,
+                changelog_snapshot: None,
+                sha256: None,
+                checksum_status: None,
+            },
+        )
+        .expect("install");
+        let version_dir = versions_root.join(&installed.id);
+        fs::copy(version_dir.join("meta.json"), version_dir.join(REPLACE_META_BACKUP))
+            .expect("backup metadata");
+        fs::copy(version_dir.join("manifest.json"), version_dir.join(REPLACE_MANIFEST_BACKUP))
+            .expect("backup manifest");
+        fs::rename(version_dir.join("dist"), version_dir.join(REPLACE_OLD_DIST))
+            .expect("old dist moved");
+        fs::create_dir_all(version_dir.join("dist")).expect("new dist");
+        fs::write(version_dir.join("dist/index.html"), "incomplete new build").expect("new file");
+        fs::write(version_dir.join(REPLACE_IN_PROGRESS), b"replace").expect("journal");
+
+        let recovered = list_installed_versions(&versions_root).expect("recover on read");
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].id, installed.id);
+        assert_eq!(fs::read_to_string(version_dir.join("dist/index.html")).unwrap(), "previous build");
+        assert!(verify_version_integrity(&versions_root, &installed.id).unwrap().ok);
+        assert!(!version_dir.join(REPLACE_IN_PROGRESS).exists());
     }
 
     #[test]

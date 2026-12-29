@@ -3,11 +3,12 @@ name: macOS build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'dev/**']
     paths:
       - '.github/workflows/macos-build.yml'
       - 'src/**'
       - 'src-tauri/**'
+      - 'public/**'
       - 'package-lock.json'
 
 permissions:

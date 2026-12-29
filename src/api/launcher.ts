@@ -147,6 +147,7 @@ export const launcherApi = {
   ) => invoke<void>('open_folder', { target }),
   openReleaseUrl: (url: string) => invoke<void>('open_release_url', { url }),
   getHeroBackdrop: () => invoke<string | null>('get_hero_backdrop'),
+  fetchDiffPreview: (url: string) => invoke<string>('fetch_diff_preview', { url }),
   getLogs: () => invoke<LogEntry[]>('get_logs'),
   clearLogs: () => invoke<void>('clear_logs'),
   parseReleaseNotes: (tag: string, body: string) =>

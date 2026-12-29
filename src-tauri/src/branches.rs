@@ -103,6 +103,8 @@ pub struct LauncherUpdateInfo {
     pub latest_tag: String,
     pub html_url: String,
     pub update_available: bool,
+    pub release_notes: String,
+    pub installer_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +144,8 @@ struct ApiLauncherRelease {
     tag_name: String,
     html_url: String,
     #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
     draft: bool,
     #[serde(default)]
     prerelease: bool,
@@ -152,6 +156,8 @@ struct ApiLauncherRelease {
 #[derive(Debug, Deserialize)]
 struct ApiLauncherAsset {
     name: String,
+    #[serde(default)]
+    browser_download_url: String,
 }
 
 fn newest_installable_release(
@@ -174,6 +180,12 @@ fn newest_installable_release(
                 best
             }
         })
+}
+
+fn is_launcher_asset_eligible(name: &str, suffixes: &[&str], require_x64: bool) -> bool {
+    let normalized = name.to_ascii_lowercase();
+    suffixes.iter().any(|suffix| normalized.ends_with(suffix))
+        && (!require_x64 || normalized.contains("x64") || normalized.contains("x86_64"))
 }
 
 pub fn is_safe_tag_name(tag: &str) -> bool {
@@ -836,13 +848,27 @@ async fn fetch_launcher_update_cached(
     {
         Ok(resp) if resp.status().is_success() => {
             let releases = resp.json::<Vec<ApiLauncherRelease>>().await.unwrap_or_default();
-            newest_installable_release(releases, LAUNCHER_INSTALLER_SUFFIXES).map(|rel| {
+            newest_installable_release(releases, LAUNCHER_INSTALLER_SUFFIXES).and_then(|rel| {
+                let installer = rel.assets.iter().find(|asset| {
+                    is_launcher_asset_eligible(
+                        &asset.name,
+                        LAUNCHER_INSTALLER_SUFFIXES,
+                        cfg!(target_os = "windows"),
+                    )
+                })?;
+                if !installer.browser_download_url.starts_with(
+                    "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/",
+                ) {
+                    return None;
+                }
                 let update_available = is_newer_semver(&rel.tag_name, platform::LAUNCHER_VERSION);
-                LauncherUpdateInfo {
+                Some(LauncherUpdateInfo {
                     latest_tag: rel.tag_name,
                     html_url: rel.html_url,
                     update_available,
-                }
+                    release_notes: rel.body.unwrap_or_default(),
+                    installer_url: installer.browser_download_url.clone(),
+                })
             })
         }
         _ => None,
@@ -1047,7 +1073,7 @@ pub async fn start_branch_snapshot_build(
                 c.last_npm_ci_sec.unwrap_or(20),
                 c.last_npm_build_sec.unwrap_or(12),
                 c.auto_activate_updated_build,
-                c.replace_same_commit_slot,
+                c.replace_same_commit_slot || c.keep_only_latest_per_branch,
             )
         })
         .unwrap_or((20, 12, true, true));
@@ -2048,8 +2074,8 @@ bbbbbbbb11111111222222223333333344444444\trefs/heads/dev/v0.20.0-world
         let parse = || -> Vec<ApiLauncherRelease> {
             serde_json::from_str(
                 r#"[
-                {"tag_name":"v1.0","html_url":"mac","assets":[{"name":"Tideland.Launcher_1.0.0_universal.dmg"}]},
-                {"tag_name":"v0.5.2","html_url":"win","assets":[{"name":"Tideland.Launcher_0.5.2_x64-setup.exe"}]},
+                {"tag_name":"v1.0","html_url":"mac","assets":[{"name":"Tideland.Launcher_1.0.0_universal.dmg","browser_download_url":"https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v1/Tideland.dmg"}]},
+                {"tag_name":"v0.5.2","html_url":"win","assets":[{"name":"Tideland.Launcher_0.5.2_x64-setup.exe","browser_download_url":"https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v2/Tideland.exe"}]},
                 {"tag_name":"v0.6.0","html_url":"draft","draft":true,"assets":[{"name":"a.exe"}]},
                 {"tag_name":"v9.0.0","html_url":"empty"}]"#,
             )
@@ -2059,5 +2085,20 @@ bbbbbbbb11111111222222223333333344444444\trefs/heads/dev/v0.20.0-world
         assert_eq!(tag(&[".dmg"]).as_deref(), Some("v1.0"));
         assert_eq!(tag(&[".exe", ".msi"]).as_deref(), Some("v0.5.2"));
         assert_eq!(tag(&[".deb"]), None);
+        assert!(is_launcher_asset_eligible(
+            "Tideland_0.6.0_x64-setup.exe",
+            &[".exe"],
+            true
+        ));
+        assert!(!is_launcher_asset_eligible(
+            "Tideland_0.6.0_arm64-setup.exe",
+            &[".exe"],
+            true
+        ));
+        assert!(is_launcher_asset_eligible(
+            "Tideland_1.0.0_universal.dmg",
+            &[".dmg"],
+            false
+        ));
     }
 }

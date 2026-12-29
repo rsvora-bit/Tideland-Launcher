@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatBytes, launcherApi } from '../api/launcher';
 import type {
   InstalledVersion,
@@ -61,6 +61,23 @@ export function StorageView({
   const [diffError, setDiffError] = useState<string | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [diffPreviewImages, setDiffPreviewImages] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setDiffPreviewImages([]);
+    const ver = versions.find((item) => item.id === diffReport?.idB);
+    const urls = Array.from(
+      (ver?.releaseNotes ?? '').matchAll(
+        /https:\/\/(?:github\.com|raw\.githubusercontent\.com)\/rsvora-bit\/Tideland\/[^\s)"']+\.(?:png|jpe?g|webp)/gi
+      )
+    ).map((match) => match[0]).slice(0, 2);
+    if (urls.length === 0) return () => { cancelled = true; };
+    void Promise.all(urls.map((url) => launcherApi.fetchDiffPreview(url).catch(() => null))).then((images) => {
+      if (!cancelled) setDiffPreviewImages(images.filter((image): image is string => image !== null));
+    });
+    return () => { cancelled = true; };
+  }, [diffReport?.idB, versions]);
 
   const showGitCache = !config.friendMode && (config.developerMode ?? false);
   const visibleGitBytes = showGitCache ? storage.gitCacheBytes : 0;
@@ -426,23 +443,18 @@ export function StorageView({
                     </div>
                   )}
                   {(() => {
-                    const verB = versions.find((v) => v.id === diffReport.idB);
-                    const notes = verB?.releaseNotes ?? '';
-                    const imgMatches = Array.from(
-                      notes.matchAll(/https:\/\/(?:github\.com|raw\.githubusercontent\.com)\/rsvora-bit\/[^\s)"']+\.(?:png|jpe?g|webp)/gi)
-                    ).map((m) => m[0]);
-                    if (imgMatches.length === 0) {
+                    if (diffPreviewImages.length === 0) {
                       return (
                         <span className="field-hint" style={{ marginTop: '6px' }}>
-                          Pro toto srovnání není k dispozici náhledový obrázek změn.
+                          Pro toto srovnání není dostupný bezpečně ověřený náhled změn.
                         </span>
                       );
                     }
                     return (
                       <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '8px' }}>
-                        {imgMatches.slice(0, 2).map((src) => (
+                        {diffPreviewImages.map((src, index) => (
                           <img
-                            key={src}
+                            key={`${diffReport.idB}-${index}`}
                             src={src}
                             alt={`Náhled změn ${diffReport.idB}`}
                             style={{
