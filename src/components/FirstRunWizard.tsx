@@ -111,9 +111,9 @@ export function FirstRunWizard({
               type="button"
               className="btn"
               style={{ alignSelf: 'flex-start' }}
-              onClick={() => onOpenDocs('https://github.com/rsvora-bit/Tideland')}
+              onClick={() => onOpenDocs('https://github.com/rsvora-bit/Tideland-Launcher/blob/main/TERMS.md')}
             >
-              Otevřít dokumentaci repozitáře
+              Zobrazit celé podmínky použití (TERMS.md)
             </button>
             <label className="inline-group" style={{ cursor: 'pointer', marginTop: '6px' }}>
               <input

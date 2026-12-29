@@ -1,6 +1,9 @@
 # Tideland Launcher v0.5.2
 
-> **Edice:** Windows 10/11 (`v0.5.2`) · Plánovaná **macOS `v1.0`** edice (arm64/Intel `.dmg`) vychází ze stejného základu `src/` a platformní vrstvy `src-tauri/src/platform.rs`.
+> **Edice:** Windows 10/11 (`v0.5.2`) · Plánovaná **macOS `v1.0`** edice (arm64/Intel `.dmg`) vychází ze stejného základu `src/` a platformní vrstvy `src-tauri/src/platform.rs`. · [Podmínky použití (`TERMS.md`)](TERMS.md)
+
+## Stažení
+- Instalátory pro Windows (`.exe` / `.msi`) a SHA-256 kontrolní součty jsou dostupné na [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases).
 
 Desktopový launcher a testovací nástroj pro hru **Tideland** (`rsvora-bit/Tideland`) postavený na **Tauri 2 (Rust)**, **React**, **TypeScript** a **Vite**.
 
