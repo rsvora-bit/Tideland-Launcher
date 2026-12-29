@@ -50,9 +50,12 @@ fn recover_interrupted_version_directory(version_dir: &Path) -> Result<(), AppEr
     if in_progress.is_file() {
         if committed.is_file() {
             if old_dist.exists() {
-                fs::remove_dir_all(&old_dist).map_err(|err| {
-                    AppError::io("Nepodařilo se uklidit starou distribuci po aktualizaci.", err)
-                })?;
+                // The update is finished, so a locked old folder must not hide the version.
+                // The markers stay and the next read tries again.
+                if let Err(err) = fs::remove_dir_all(&old_dist) {
+                    eprintln!("WARN: cannot delete {} yet: {err}", old_dist.display());
+                    return Ok(());
+                }
             }
         } else if old_dist.exists() {
             if target_dist.exists() {
@@ -1193,6 +1196,12 @@ pub fn replace_version_dist_preserving_meta(
     let no_manifest = version_dir.join(REPLACE_NO_MANIFEST);
     let in_progress = version_dir.join(REPLACE_IN_PROGRESS);
     let committed = version_dir.join(REPLACE_COMMITTED);
+    if old_dist.exists() {
+        return Err(AppError::conflict(
+            "Soubory z předchozí aktualizace ještě nejde smazat. Zkus to za chvíli znovu.",
+            old_dist.display().to_string(),
+        ));
+    }
     if tmp_dist.exists() {
         fs::remove_dir_all(&tmp_dist)
             .map_err(|err| AppError::io("Nepodařilo se vyčistit předchozí dočasný build.", err))?;
@@ -3213,6 +3222,43 @@ mod tests {
         let installed = list_installed_versions(&versions_root).expect("list remains available");
         assert_eq!(installed.len(), 1);
         assert_eq!(installed[0].id, good.id);
+    }
+
+    #[test]
+    fn finished_update_stays_usable_when_old_files_cannot_be_deleted() {
+        let dir = tempdir().expect("tempdir");
+        let versions_root = dir.path().join("versions");
+        let slot = versions_root.join("main-abc1234");
+        fs::create_dir_all(slot.join("dist")).expect("dist");
+        fs::write(slot.join("dist/index.html"), "new").expect("index");
+        fs::write(
+            slot.join("meta.json"),
+            r#"{"id":"main-abc1234","name":"Main","version":"0.20.0","source":"branch","installedAt":"2026-12-29 12:00:00","sizeBytes":3,"branch":"main"}"#,
+        )
+        .expect("meta");
+        fs::write(slot.join(REPLACE_IN_PROGRESS), "replace").expect("marker");
+        fs::write(slot.join(REPLACE_COMMITTED), "committed").expect("marker");
+        // A file here makes remove_dir_all fail, like a locked folder on Windows.
+        fs::write(slot.join(REPLACE_OLD_DIST), "locked").expect("old dist");
+
+        assert_eq!(list_installed_versions(&versions_root).expect("list").len(), 1);
+        // The markers stay, so the old files can never be mistaken for a backup to restore.
+        assert!(slot.join(REPLACE_COMMITTED).is_file());
+        let source = dir.path().join("source");
+        fs::create_dir_all(&source).expect("source");
+        fs::write(source.join("index.html"), "newer").expect("source index");
+        let replace = || {
+            replace_version_dist_preserving_meta(
+                &versions_root, "main-abc1234", &source, false, None, None, None, None, None, None,
+            )
+        };
+        assert!(replace().is_err());
+        assert_eq!(fs::read_to_string(slot.join("dist/index.html")).expect("dist"), "new");
+
+        fs::remove_file(slot.join(REPLACE_OLD_DIST)).expect("unlock");
+        replace().expect("replace after unlock");
+        assert_eq!(fs::read_to_string(slot.join("dist/index.html")).expect("dist"), "newer");
+        assert!(!slot.join(REPLACE_COMMITTED).exists());
     }
 
     #[test]

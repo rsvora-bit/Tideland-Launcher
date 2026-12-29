@@ -2753,6 +2753,10 @@ mod tests {
         )
         .is_ok());
         assert!(validate_open_release_url(
+            "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_universal.dmg"
+        )
+        .is_ok());
+        assert!(validate_open_release_url(
             "https://github.com/rsvora-bit/TidelandEvil"
         )
         .is_err());
