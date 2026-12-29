@@ -119,6 +119,9 @@ pub struct LauncherConfig {
     pub auto_clean_debug_target: bool,
     #[serde(default = "default_true")]
     pub keep_only_latest_per_branch: bool,
+    /// Set once the user has seen the list of old builds and agreed to delete them.
+    #[serde(default)]
+    pub branch_cleanup_confirmed: bool,
     #[serde(default)]
     pub first_run_completed: bool,
     #[serde(default)]
@@ -223,6 +226,7 @@ impl Default for LauncherConfig {
             auto_check_integrity_on_startup: false,
             auto_clean_debug_target: false,
             keep_only_latest_per_branch: true,
+            branch_cleanup_confirmed: false,
             first_run_completed: false,
             terms_accepted_version: None,
             custom_data_dir: None,
@@ -421,6 +425,13 @@ pub fn validate_config(config: &LauncherConfig) -> Result<(), AppError> {
     }
 
     Ok(())
+}
+
+impl LauncherConfig {
+    /// Old builds may be overwritten or deleted only after the user agreed once.
+    pub fn may_remove_old_builds(&self) -> bool {
+        self.keep_only_latest_per_branch && self.branch_cleanup_confirmed
+    }
 }
 
 pub fn effective_port_for_source(
@@ -662,6 +673,8 @@ mod tests {
         assert!(!res.config.benchmark_disable_vsync);
         assert_eq!(res.config.benchmark_window_size, BenchmarkWindowSize::Default);
         assert!(!res.config.friend_mode);
+        assert!(res.config.keep_only_latest_per_branch);
+        assert!(!res.config.may_remove_old_builds(), "an upgrade must ask first");
     }
 
     #[test]
@@ -711,6 +724,7 @@ mod tests {
             auto_check_integrity_on_startup: false,
             auto_clean_debug_target: false,
             keep_only_latest_per_branch: true,
+            branch_cleanup_confirmed: false,
             first_run_completed: false,
             terms_accepted_version: None,
             custom_data_dir: None,

@@ -4,6 +4,7 @@ import { formatBytes, launcherApi, normalizeAppError } from './api/launcher';
 import { ActionDock } from './components/ActionDock';
 import { BackupsView } from './components/BackupsView';
 import { BenchmarksView } from './components/BenchmarksView';
+import { BranchCleanupModal } from './components/BranchCleanupModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { FirstRunWizard } from './components/FirstRunWizard';
 import { HomeView } from './components/HomeView';
@@ -78,6 +79,8 @@ export function App() {
   );
   const [storedLauncherUpdate, setLauncherUpdate] = useState<import('./types').LauncherUpdateInfo | null>(null);
   const [launcherUpdateDismissed, setLauncherUpdateDismissed] = useState(false);
+  const [oldBuilds, setOldBuilds] = useState<InstalledVersion[]>([]);
+  const [cleaningBuilds, setCleaningBuilds] = useState(false);
   const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
 
   const [logsOpen, setLogsOpen] = useState(false);
@@ -162,6 +165,15 @@ export function App() {
     },
     [refreshBackdrop]
   );
+
+  /** Asks before the very first cleanup of old builds; returns nothing once it was answered. */
+  const askAboutOldBuilds = useCallback(async () => {
+    try {
+      setOldBuilds(await launcherApi.previewBranchCleanup());
+    } catch {
+      setOldBuilds([]);
+    }
+  }, []);
 
   const handleCheckUpdates = useCallback(async (force: boolean, checkLauncherUpdate = true) => {
     setCheckingUpdates(true);
@@ -271,6 +283,7 @@ export function App() {
           }
           void loadSnapshot({ silent: true });
           if (ev.success) {
+            void askAboutOldBuilds();
             void handleCheckUpdates(false);
           }
         }
@@ -479,6 +492,7 @@ export function App() {
       const status = await launcherApi.stopServer();
       setSnapshot((prev) => (prev ? { ...prev, server: status } : prev));
       setBanner({ kind: 'success', text: 'HTTP server byl zastaven a port uvolněn.' });
+      void askAboutOldBuilds();
     } catch (err) {
       showError(err);
     }
@@ -712,6 +726,28 @@ export function App() {
     } finally {
       setConfirmBusy(false);
     }
+  };
+
+  const handleDeleteOldBuilds = async () => {
+    setCleaningBuilds(true);
+    try {
+      const summary = await launcherApi.confirmBranchCleanup(oldBuilds.map((build) => build.id));
+      setBanner({
+        kind: 'success',
+        text: `Smazáno starších buildů: ${summary.deletedCount} (uvolněno ${formatBytes(summary.freedBytes)}).`,
+      });
+    } catch (err) {
+      showError(err);
+    } finally {
+      setOldBuilds([]);
+      setCleaningBuilds(false);
+      void loadSnapshot({ silent: true });
+    }
+  };
+
+  const handleKeepOldBuilds = () => {
+    setOldBuilds([]);
+    if (snapshot) void handleSaveConfig({ ...snapshot.config, keepOnlyLatestPerBranch: false });
   };
 
   const handleVerifyIntegrity = async (id: string) => {
@@ -1231,6 +1267,14 @@ export function App() {
         busy={confirmBusy}
         onConfirm={handleConfirmAction}
         onCancel={() => setPendingConfirm(null)}
+      />
+
+      <BranchCleanupModal
+        builds={oldBuilds}
+        busy={cleaningBuilds}
+        onDelete={() => void handleDeleteOldBuilds()}
+        onKeep={handleKeepOldBuilds}
+        onLater={() => setOldBuilds([])}
       />
 
       {backupReminder && (

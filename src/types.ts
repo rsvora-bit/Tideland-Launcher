@@ -54,6 +54,7 @@ export interface LauncherConfig {
   autoCheckIntegrityOnStartup?: boolean;
   autoCleanDebugTarget?: boolean;
   keepOnlyLatestPerBranch?: boolean;
+  branchCleanupConfirmed?: boolean;
   firstRunCompleted?: boolean;
   termsAcceptedVersion?: string | null;
   customDataDir?: string | null;

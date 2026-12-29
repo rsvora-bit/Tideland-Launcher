@@ -546,48 +546,73 @@ fn list_installed_versions_unlocked(
     Ok(list)
 }
 
-/// Enforce the user's keep-latest policy after a successful branch build or server stop.
-/// Pinned versions and the active server's version are always retained.
-pub fn cleanup_obsolete_branch_versions(
+/// Unpinned branch builds that are neither the newest of their branch, preserved nor running.
+fn obsolete_branch_versions(
     versions_root: &Path,
-    keep_only_latest_per_branch: bool,
     preserve_ids: &[String],
     active_server_root: Option<&Path>,
-) -> Result<Vec<String>, AppError> {
-    if !keep_only_latest_per_branch {
-        return Ok(Vec::new());
-    }
-    let _replace_guard = VERSION_REPLACE_LOCK.lock().map_err(|_| {
-        AppError::new(
-            "LOCK_ERROR",
-            "Knihovna verzí je dočasně nedostupná.",
-            "Version cleanup lock is poisoned",
-        )
-    })?;
-    let installed = list_installed_versions_unlocked(versions_root)?;
+) -> Result<Vec<InstalledVersion>, AppError> {
+    let mut list = list_installed_versions_unlocked(versions_root)?;
     let active_root = active_server_root.and_then(|path| fs::canonicalize(path).ok());
     let mut newest_kept_by_branch = std::collections::HashSet::new();
-    let mut deleted = Vec::new();
-
-    for version in installed {
+    list.retain(|version| {
         if version.source != VersionSource::Branch || version.pinned {
-            continue;
+            return false;
         }
         let Some(branch) = version.branch.as_deref() else {
-            continue;
+            return false;
         };
         let active = active_root.as_ref().is_some_and(|active| {
             fs::canonicalize(&version.dist_path).ok().as_ref() == Some(active)
         });
         // Newest first: a preserved build also counts as the one kept for its branch.
         let newest = newest_kept_by_branch.insert(branch.to_string());
-        if newest || active || preserve_ids.iter().any(|id| id == &version.id) {
+        !newest && !active && !preserve_ids.contains(&version.id)
+    });
+    Ok(list)
+}
+
+fn lock_version_changes() -> Result<std::sync::MutexGuard<'static, ()>, AppError> {
+    VERSION_REPLACE_LOCK.lock().map_err(|_| {
+        AppError::new(
+            "LOCK_ERROR",
+            "Knihovna verzí je dočasně nedostupná.",
+            "Version cleanup lock is poisoned",
+        )
+    })
+}
+
+/// What an automatic cleanup would delete, for the confirmation dialog.
+pub fn preview_obsolete_branch_versions(
+    versions_root: &Path,
+    preserve_ids: &[String],
+    active_server_root: Option<&Path>,
+) -> Result<Vec<InstalledVersion>, AppError> {
+    let _guard = lock_version_changes()?;
+    obsolete_branch_versions(versions_root, preserve_ids, active_server_root)
+}
+
+/// Deletes obsolete branch builds. `only_ids` limits the cleanup to builds the user has seen.
+pub fn cleanup_obsolete_branch_versions(
+    versions_root: &Path,
+    preserve_ids: &[String],
+    active_server_root: Option<&Path>,
+    only_ids: Option<&[String]>,
+) -> Result<CleanupSummary, AppError> {
+    let _guard = lock_version_changes()?;
+    let mut summary = CleanupSummary {
+        deleted_count: 0,
+        freed_bytes: 0,
+    };
+    for version in obsolete_branch_versions(versions_root, preserve_ids, active_server_root)? {
+        if only_ids.is_some_and(|ids| !ids.contains(&version.id)) {
             continue;
         }
         delete_installed_version(versions_root, &version.id, active_server_root)?;
-        deleted.push(version.id);
+        summary.deleted_count += 1;
+        summary.freed_bytes = summary.freed_bytes.saturating_add(version.size_bytes);
     }
-    Ok(deleted)
+    Ok(summary)
 }
 
 #[derive(Debug, Clone)]
@@ -3065,10 +3090,23 @@ mod tests {
             serde_json::from_slice(&fs::read(&meta_path).expect("read")).expect("parse");
         meta["installedAt"] = "2026-01-01 00:00:00".into();
         fs::write(&meta_path, meta.to_string()).expect("write");
+        let preserve = [current.id.clone()];
+        let preview =
+            preview_obsolete_branch_versions(&versions_root, &preserve, None).expect("preview");
+        let preview_ids: Vec<String> = preview.iter().map(|version| version.id.clone()).collect();
+        assert_eq!(preview_ids, vec![duplicate.id.clone()]);
+        assert!(preview[0].size_bytes > 0);
+        assert_eq!(list_installed_versions(&versions_root).expect("list").len(), 2);
+
+        // Only builds shown to the user are deleted.
+        let unseen =
+            cleanup_obsolete_branch_versions(&versions_root, &preserve, None, Some(&[]))
+                .expect("nothing confirmed");
+        assert_eq!(unseen.deleted_count, 0);
         let removed =
-            cleanup_obsolete_branch_versions(&versions_root, true, &[current.id.clone()], None)
+            cleanup_obsolete_branch_versions(&versions_root, &preserve, None, Some(&preview_ids))
                 .expect("cleanup");
-        assert_eq!(removed, vec![duplicate.id]);
+        assert_eq!((removed.deleted_count, removed.freed_bytes), (1, preview[0].size_bytes));
         assert_eq!(list_installed_versions(&versions_root).expect("list").len(), 1);
     }
 
@@ -3121,35 +3159,15 @@ mod tests {
         }
         set_version_pinned(&versions_root, &pinned.id, true).expect("pin old version");
 
-        let removed_when_disabled =
-            cleanup_obsolete_branch_versions(&versions_root, false, &[], None)
-                .expect("disabled keep-latest does not clean versions");
-        assert!(removed_when_disabled.is_empty());
+        let cleanup = |preserve: &[String], active: Option<&Path>| {
+            cleanup_obsolete_branch_versions(&versions_root, preserve, active, None)
+                .expect("cleanup")
+                .deleted_count
+        };
+        assert_eq!(cleanup(std::slice::from_ref(&old.id), None), 0, "selected build stays");
+        assert_eq!(cleanup(&[], Some(Path::new(&old.dist_path))), 0, "running build stays");
         assert_eq!(list_installed_versions(&versions_root).unwrap().len(), 3);
-
-        let user_kept_old = cleanup_obsolete_branch_versions(
-            &versions_root,
-            true,
-            std::slice::from_ref(&old.id),
-            None,
-        )
-        .expect("keep user-selected build");
-        assert!(user_kept_old.is_empty());
-
-        let active_root = PathBuf::from(&old.dist_path);
-        let removed_while_running = cleanup_obsolete_branch_versions(
-            &versions_root,
-            true,
-            &[],
-            Some(&active_root),
-        )
-                .expect("cleanup with server running");
-        assert!(removed_while_running.is_empty());
-        assert_eq!(list_installed_versions(&versions_root).unwrap().len(), 3);
-
-        let removed_after_stop = cleanup_obsolete_branch_versions(&versions_root, true, &[], None)
-                .expect("cleanup after stop");
-        assert_eq!(removed_after_stop, vec![old.id.clone()]);
+        assert_eq!(cleanup(&[], None), 1);
         let remaining = list_installed_versions(&versions_root).expect("remaining versions");
         assert!(remaining.iter().any(|version| version.id == newest.id));
         assert!(remaining.iter().any(|version| version.id == pinned.id && version.pinned));

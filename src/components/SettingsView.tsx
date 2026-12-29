@@ -396,7 +396,7 @@ export function SettingsView({
             <div>
               <div className="field-label">Ponechat jen nejnovější build pro každou větev</div>
               <span className="field-hint">
-                Při aktualizaci větve automaticky nahradí předchozí nepřipnutý slot téže větve.
+                Po aktualizaci smaže starší nepřipnuté buildy téže větve. Před prvním smazáním se launcher zeptá.
               </span>
             </div>
             <input

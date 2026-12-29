@@ -81,6 +81,9 @@ export const launcherApi = {
     invoke<InstalledVersion>('set_version_pinned_cmd', { id, pinned }),
   updateVersionMeta: (id: string, customLabel: string | null, note: string | null) =>
     invoke<InstalledVersion>('update_version_meta_cmd', { id, customLabel, note }),
+  previewBranchCleanup: () => invoke<InstalledVersion[]>('preview_branch_cleanup_cmd'),
+  confirmBranchCleanup: (ids: string[]) =>
+    invoke<CleanupSummary>('confirm_branch_cleanup_cmd', { ids }),
   cleanupUnpinnedVersions: () =>
     invoke<CleanupSummary>('cleanup_unpinned_versions_cmd'),
   fetchGithubReleases: () =>

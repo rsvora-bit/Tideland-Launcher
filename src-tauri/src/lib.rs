@@ -50,7 +50,7 @@ use versions::{
     cleanup_obsolete_branch_versions, cleanup_unpinned_versions,
     compute_detailed_storage_sizes, create_baseline_manifest, delete_installed_version,
     download_github_release_asset, fetch_github_releases, import_zip_build,
-    list_installed_versions, record_version_play_start, record_version_playtime,
+    list_installed_versions, preview_obsolete_branch_versions, record_version_play_start, record_version_playtime,
     replace_version_dist_preserving_meta, set_version_pinned, update_version_meta,
     verify_version_integrity, CleanupSummary, DetailedStorageSizes, GithubReleaseInfo,
     InstalledVersion, IntegrityReport, StorageUsageStats, VersionSource,
@@ -925,25 +925,20 @@ async fn stop_server(
         }
     }
     let cfg = read_config_clone(&state)?;
-    if cfg.keep_only_latest_per_branch {
+    if cfg.may_remove_old_builds() {
         let versions_dir = state.versions_dir();
-        let preserve_ids: Vec<String> = cfg
-            .active_source
-            .strip_prefix("version:")
-            .map(str::to_string)
-            .into_iter()
-            .collect();
+        let preserve_ids = selected_version_ids(&cfg);
         match tokio::task::spawn_blocking(move || {
-            cleanup_obsolete_branch_versions(&versions_dir, true, &preserve_ids, None)
+            cleanup_obsolete_branch_versions(&versions_dir, &preserve_ids, None, None)
         })
         .await
         {
-            Ok(Ok(removed)) if !removed.is_empty() => state.append_log(
+            Ok(Ok(removed)) if removed.deleted_count > 0 => state.append_log(
                 Some(&app),
                 "info",
                 &format!(
                     "Po zastavení hry odstraněno {} starších nepřipnutých instalací sledovaných větví.",
-                    removed.len()
+                    removed.deleted_count
                 ),
             ),
             Ok(Ok(_)) => {}
@@ -1177,6 +1172,78 @@ async fn update_version_meta_cmd(
         &format!("Upraveny poznámky/název pro verzi {id}."),
     );
     Ok(updated)
+}
+
+fn selected_version_ids(cfg: &LauncherConfig) -> Vec<String> {
+    cfg.active_source
+        .strip_prefix("version:")
+        .map(str::to_string)
+        .into_iter()
+        .collect()
+}
+
+/// Old builds waiting for the first confirmation. Empty when there is nothing to ask about.
+#[tauri::command]
+async fn preview_branch_cleanup_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<InstalledVersion>, AppError> {
+    let cfg = read_config_clone(&state)?;
+    if !cfg.keep_only_latest_per_branch || cfg.branch_cleanup_confirmed {
+        return Ok(Vec::new());
+    }
+    let active_root = {
+        let guard = state.server.lock().await;
+        guard.as_ref().map(|s| s.root_dir.clone())
+    };
+    let versions_dir = state.versions_dir();
+    let preserve_ids = selected_version_ids(&cfg);
+    tokio::task::spawn_blocking(move || {
+        preview_obsolete_branch_versions(&versions_dir, &preserve_ids, active_root.as_deref())
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při hledání starších buildů.", err))?
+}
+
+/// Deletes the builds shown in the dialog and allows the automatic cleanup from now on.
+#[tauri::command]
+async fn confirm_branch_cleanup_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<CleanupSummary, AppError> {
+    let summary = {
+        // Held during the deletion, so no build can start running meanwhile.
+        let guard = state.server.lock().await;
+        let active_root = guard.as_ref().map(|s| s.root_dir.clone());
+        let versions_dir = state.versions_dir();
+        let preserve_ids = selected_version_ids(&read_config_clone(&state)?);
+        tokio::task::spawn_blocking(move || {
+            cleanup_obsolete_branch_versions(
+                &versions_dir,
+                &preserve_ids,
+                active_root.as_deref(),
+                Some(&ids),
+            )
+        })
+        .await
+        .map_err(|err| AppError::io("Chyba při mazání starších buildů.", err))??
+    };
+    let mut cfg = read_config_clone(&state)?;
+    cfg.branch_cleanup_confirmed = true;
+    save_config_atomic(&state.config_path, &cfg)?;
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = cfg;
+    }
+    state.invalidate_storage_cache();
+    state.append_log(
+        Some(&app),
+        "info",
+        &format!(
+            "Po potvrzení odstraněno {} starších buildů (uvolněno {} B).",
+            summary.deleted_count, summary.freed_bytes
+        ),
+    );
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -2126,6 +2193,8 @@ async fn import_config_cmd(
     {
         next_cfg.dev_repo_path = current.dev_repo_path.clone();
     }
+    // Consent to delete builds belongs to this library, not to an imported file.
+    next_cfg.branch_cleanup_confirmed = current.branch_cleanup_confirmed;
 
     save_config_atomic(&state.config_path, &next_cfg)?;
     if let Ok(mut guard) = state.config.lock() {
@@ -2556,6 +2625,8 @@ pub fn run() {
             set_version_pinned_cmd,
             update_version_meta_cmd,
             cleanup_unpinned_versions_cmd,
+            preview_branch_cleanup_cmd,
+            confirm_branch_cleanup_cmd,
             fetch_github_releases_cmd,
             download_github_release_cmd,
             delete_version_cmd,

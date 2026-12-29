@@ -1092,10 +1092,10 @@ pub async fn start_branch_snapshot_build(
                 c.last_npm_build_sec.unwrap_or(12),
                 c.auto_activate_updated_build,
                 c.replace_same_commit_slot,
-                c.keep_only_latest_per_branch,
+                c.may_remove_old_builds(),
             )
         })
-        .unwrap_or((20, 12, true, true, true));
+        .unwrap_or((20, 12, true, true, false));
     let estimated_total_sec = 4 + est_ci.min(180) + est_build.min(180);
 
     emit_branch_step(
@@ -1194,19 +1194,19 @@ pub async fn start_branch_snapshot_build(
                         tokio::task::spawn_blocking(move || {
                             crate::versions::cleanup_obsolete_branch_versions(
                                 &versions_root,
-                                keep_only_latest,
                                 &preserve_ids,
                                 active_root.as_deref(),
+                                None,
                             )
                         })
                         .await
                     };
                     match cleanup_result {
-                        Ok(Ok(removed)) if !removed.is_empty() => log_sink(
+                        Ok(Ok(removed)) if removed.deleted_count > 0 => log_sink(
                             "info",
                             &format!(
                                 "Odstraněno {} starších nepřipnutých instalací sledovaných větví.",
-                                removed.len()
+                                removed.deleted_count
                             ),
                         ),
                         Ok(Ok(_)) => {}
