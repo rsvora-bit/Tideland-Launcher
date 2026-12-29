@@ -44,6 +44,7 @@ use tauri::{
     AppHandle, Emitter, Manager, RunEvent, State,
 };
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::Mutex as AsyncMutex;
 use versions::{
     build_storage_usage_stats, check_free_disk_space_for_build,
@@ -58,6 +59,24 @@ use versions::{
 
 const MAX_LOG_ENTRIES: usize = 500;
 const MAX_BACKDROP_BYTES: u64 = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LauncherUpdaterInfo {
+    latest_tag: String,
+    html_url: String,
+    update_available: bool,
+    release_notes: String,
+    installer_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LauncherUpdaterProgress {
+    downloaded_bytes: usize,
+    total_bytes: Option<u64>,
+    finished: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +119,7 @@ pub struct AppState {
     pub initial_warning: Mutex<Option<String>>,
     pub server: Arc<AsyncMutex<Option<ServerHandle>>>,
     pub active_build: Arc<AsyncMutex<Option<ActiveBuildHandle>>>,
+    pub launcher_update_lock: Arc<AsyncMutex<()>>,
     pub update_caches: UpdateCaches,
     pub last_updates: Arc<AsyncMutex<Option<UpdateCheckResult>>>,
     pub cached_dir_sizes: Arc<Mutex<Option<DetailedStorageSizes>>>,
@@ -192,6 +212,7 @@ impl AppState {
             initial_warning: Mutex::new(loaded.warning),
             server: Arc::new(AsyncMutex::new(None)),
             active_build: Arc::new(AsyncMutex::new(None)),
+            launcher_update_lock: Arc::new(AsyncMutex::new(())),
             update_caches: UpdateCaches::default(),
             last_updates: Arc::new(AsyncMutex::new(None)),
             cached_dir_sizes: Arc::new(Mutex::new(None)),
@@ -670,6 +691,157 @@ async fn list_remote_branches_cmd() -> Result<Vec<RemoteBranchInfo>, AppError> {
     tokio::task::spawn_blocking(list_remote_branches)
         .await
         .map_err(|err| AppError::io("Chyba při načítání větví z GitHubu.", err))?
+}
+
+#[tauri::command]
+#[cfg(target_os = "macos")]
+fn can_update_launcher_cmd() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(app_bundle) = exe
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+    else {
+        return false;
+    };
+    let Some(parent) = app_bundle.parent() else {
+        return false;
+    };
+    let parent_text = parent.to_string_lossy();
+    parent_text == "/Applications" || parent_text.ends_with("/Applications")
+}
+
+#[tauri::command]
+#[cfg(target_os = "windows")]
+fn can_update_launcher_cmd() -> bool {
+    windows_installer_is_nsis()
+}
+
+#[tauri::command]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn can_update_launcher_cmd() -> bool {
+    true
+}
+
+#[tauri::command]
+async fn check_signed_launcher_update_cmd(
+    app: AppHandle,
+) -> Result<Option<LauncherUpdaterInfo>, String> {
+    let updater = app.updater().map_err(|error| error.to_string())?;
+    let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    Ok(Some(LauncherUpdaterInfo {
+        latest_tag: format!("v{}", update.version),
+        html_url: "https://github.com/rsvora-bit/Tideland-Launcher/releases".to_string(),
+        update_available: true,
+        release_notes: update.body.unwrap_or_default(),
+        installer_url: update.download_url.to_string(),
+    }))
+}
+
+#[tauri::command]
+async fn install_signed_launcher_update_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let update_lock = state.launcher_update_lock.clone();
+    let _update_guard = update_lock.lock().await;
+    if state.active_build.lock().await.is_some() {
+        return Err("Aktualizaci launcheru nelze spustit během sestavování hry.".to_string());
+    }
+    if !can_update_launcher_cmd() {
+        return Err(if cfg!(target_os = "macos") {
+            "Přesuňte Tideland Launcher do složky Aplikace a spusťte jej znovu. Aktualizaci nelze provést z připojeného DMG nebo dočasného umístění.".to_string()
+        } else {
+            "Automatická aktualizace není pro tento typ instalace dostupná. Použijte stejný instalátor Windows, který jste původně použili.".to_string()
+        });
+    }
+    let server_running = state.server.lock().await.is_some();
+    if server_running {
+        flush_active_play_session(&state, Some(&app));
+        let server = state.server.lock().await.take();
+        if let Some(server) = server {
+            let port = server.port;
+            server.stop().await;
+            state.append_log(
+                Some(&app),
+                "info",
+                &format!(
+                    "Server na portu {port} byl bezpečně zastaven před aktualizací launcheru."
+                ),
+            );
+        }
+    }
+
+    let updater = app.updater().map_err(|error| error.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Aktualizace už není dostupná. Zkontrolujte vydání znovu.".to_string())?;
+    let progress_app = app.clone();
+    let mut downloaded = 0usize;
+    update
+        .download_and_install(
+            move |chunk_length, total_bytes| {
+                downloaded = downloaded.saturating_add(chunk_length);
+                let _ = progress_app.emit(
+                    "launcher-update-progress",
+                    LauncherUpdaterProgress {
+                        downloaded_bytes: downloaded,
+                        total_bytes,
+                        finished: false,
+                    },
+                );
+            },
+            || {},
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let _ = app.emit(
+        "launcher-update-progress",
+        LauncherUpdaterProgress {
+            downloaded_bytes: 0,
+            total_bytes: None,
+            finished: true,
+        },
+    );
+    #[cfg(target_os = "macos")]
+    app.restart();
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_installer_is_nsis() -> bool {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    let paths = [
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    ];
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let root = RegKey::predef(hive);
+        for path in paths {
+            let Ok(uninstall_root) = root.open_subkey(path) else {
+                continue;
+            };
+            for name in uninstall_root.enum_keys().flatten() {
+                let Ok(entry) = uninstall_root.open_subkey(name) else {
+                    continue;
+                };
+                let display_name: String = entry.get_value("DisplayName").unwrap_or_default();
+                if !display_name.eq_ignore_ascii_case("Tideland Launcher") {
+                    continue;
+                }
+                let uninstall: String = entry.get_value("UninstallString").unwrap_or_default();
+                return !uninstall.to_ascii_lowercase().contains("msiexec");
+            }
+        }
+    }
+    false
 }
 
 #[tauri::command]
@@ -1298,6 +1470,7 @@ async fn download_github_release_cmd(
     download_url: String,
     release_notes: Option<String>,
     expected_sha256: Option<String>,
+    expected_size_bytes: Option<u64>,
 ) -> Result<InstalledVersion, AppError> {
     state.append_log(
         Some(&app),
@@ -1313,6 +1486,7 @@ async fn download_github_release_cmd(
         &download_url,
         release_notes,
         expected_sha256.as_deref(),
+        expected_size_bytes,
     )
     .await
     {
@@ -1515,6 +1689,7 @@ async fn reinstall_version_cmd(
                 &asset.download_url,
                 Some(rel.body),
                 asset.sha256.as_deref(),
+                Some(asset.size_bytes),
             )
             .await?;
             let versions_dir2 = state.versions_dir();
@@ -2452,6 +2627,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(initial_state)
@@ -2615,6 +2791,9 @@ pub fn run() {
             cancel_build,
             list_remote_branches_cmd,
             check_updates_cmd,
+            can_update_launcher_cmd,
+            check_signed_launcher_update_cmd,
+            install_signed_launcher_update_cmd,
             build_branch_snapshot_cmd,
             build_tag_snapshot_cmd,
             start_server_only,

@@ -1320,15 +1320,31 @@ pub fn replace_version_dist_preserving_meta(
 }
 
 pub fn check_free_disk_space_for_build(app_data_dir: &Path) -> Result<(), AppError> {
+    check_free_disk_space(app_data_dir, 1_073_741_824)
+}
+
+fn check_free_disk_space_for_download(app_data_dir: &Path, archive_bytes: u64) -> Result<(), AppError> {
+    // Keep room for the archive plus the unpacked web build (conservatively 1.3x archive size).
+    let required = required_download_space(archive_bytes);
+    check_free_disk_space(app_data_dir, required)
+}
+
+fn required_download_space(archive_bytes: u64) -> u64 {
+    archive_bytes.saturating_add(archive_bytes.saturating_mul(13) / 10)
+        .max(1_073_741_824)
+}
+
+fn check_free_disk_space(app_data_dir: &Path, required: u64) -> Result<(), AppError> {
     let (free_opt, _) = crate::platform::disk_space_info(app_data_dir);
     if let Some(free) = free_opt {
-        if free < 1_073_741_824 {
+        if free < required {
             return Err(AppError::invalid_input(
                 format!(
-                    "Na disku zbývá méně než 1 GB volného místa ({:.1} MB). Uvolněte místo před buildem nebo stažením.",
+                    "Na disku není dost místa. Je potřeba alespoň {:.2} GB, volných je {:.1} MB. Uvolněte místo před stažením.",
+                    required as f64 / (1024.0 * 1024.0 * 1024.0),
                     free as f64 / (1024.0 * 1024.0)
                 ),
-                format!("free_disk_bytes={free}"),
+                format!("free_disk_bytes={free};required_disk_bytes={required}"),
             ));
         }
     }
@@ -2016,9 +2032,10 @@ pub async fn download_github_release_asset(
     download_url: &str,
     release_notes: Option<String>,
     expected_sha256: Option<&str>,
+    expected_size_bytes: Option<u64>,
 ) -> Result<InstalledVersion, AppError> {
     let validated_url = validate_github_download_url(download_url)?;
-    check_free_disk_space_for_build(versions_root)?;
+    check_free_disk_space_for_download(versions_root, expected_size_bytes.unwrap_or(0))?;
 
     fs::create_dir_all(versions_root)
         .map_err(|err| AppError::io("Nepodařilo se připravit složku pro stažení buildu.", err))?;
@@ -2038,7 +2055,6 @@ pub async fn download_github_release_asset(
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(300))
         .redirect(policy)
         .user_agent(LAUNCHER_USER_AGENT)
         .build()
@@ -2074,7 +2090,9 @@ pub async fn download_github_release_asset(
     let mut ema_speed: Option<f64> = None;
         let mut last_percent: Option<u8> = None;
 
-        while let Some(chunk_res) = stream.next().await {
+        loop {
+            let next_chunk = next_chunk_with_idle_timeout(&mut stream, Duration::from_secs(90)).await?;
+            let Some(chunk_res) = next_chunk else { break; };
             let chunk = chunk_res.map_err(|err| {
                 AppError::network("Přerušeno stahování archivu z GitHubu.", err.to_string())
             })?;
@@ -2233,6 +2251,21 @@ pub async fn download_github_release_asset(
     }
 
     import_res
+}
+
+async fn next_chunk_with_idle_timeout<S>(
+    stream: &mut S,
+    idle_timeout: Duration,
+) -> Result<Option<S::Item>, AppError>
+where
+    S: futures_util::Stream + Unpin,
+{
+    tokio::time::timeout(idle_timeout, stream.next())
+        .await
+        .map_err(|_| AppError::network(
+            "Stahování bylo příliš dlouho neaktivní. Zkontrolujte připojení a zkuste to znovu.",
+            "download idle timeout",
+        ))
 }
 
 fn allocate_unique_version_id(versions_root: &Path, label: &str) -> String {
@@ -2585,6 +2618,7 @@ pub fn compare_versions(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+    use tokio::io::AsyncReadExt;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
 
@@ -2605,6 +2639,37 @@ mod tests {
         assert!(!is_trusted_diff_preview_url(
             &Url::parse("https://github.com/rsvora-bit/Tideland.evil/releases/download/v1/preview.png").unwrap()
         ));
+    }
+
+    #[test]
+    fn game_download_space_covers_archive_and_extracted_build_size() {
+        let archive = 541 * 1024 * 1024;
+        assert!(required_download_space(archive) >= archive + 626 * 1024 * 1024);
+        assert_eq!(required_download_space(0), 1024 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn slow_local_http_download_survives_a_long_total_transfer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind local server");
+        let address = listener.local_addr().expect("local address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept client");
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\na").await.expect("send first byte");
+            socket.flush().await.expect("flush first byte");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            socket.write_all(b"b").await.expect("send second byte");
+        });
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(2))
+            .build().expect("build test client");
+        let response = client.get(format!("http://{address}/large.zip")).send().await.expect("request local server");
+        let mut chunks = response.bytes_stream();
+        let first = next_chunk_with_idle_timeout(&mut chunks, Duration::from_secs(2)).await.expect("first chunk timeout").expect("first chunk").expect("first response bytes");
+        let second = next_chunk_with_idle_timeout(&mut chunks, Duration::from_secs(2)).await.expect("slow second chunk timeout").expect("second chunk").expect("second response bytes");
+        assert_eq!([first.as_ref(), second.as_ref()].concat(), b"ab");
+        server.await.expect("server finishes");
     }
 
     fn write_test_zip(path: &Path, entries: &[(&str, &[u8])]) {

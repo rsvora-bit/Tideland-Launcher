@@ -1,0 +1,150 @@
+name: Signed launcher release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable launcher tag, for example v0.6.1
+        required: true
+        type: string
+      release_notes:
+        description: Optional release notes included in the signed updater manifest
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: signed-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - name: Validate stable tag and shared version
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          expected="${TAG#v}"
+          node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("package.json")); const t=JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json")); const c=fs.readFileSync("src-tauri/Cargo.toml","utf8"); const m=c.match(/^version\s*=\s*"([^"]+)"/m); if(p.version!==process.argv[1]||t.version!==process.argv[1]||m?.[1]!==process.argv[1]) process.exit(1)' "$expected"
+        env:
+          TAG: ${{ inputs.tag }}
+
+  windows:
+    needs: validate
+    environment: launcher-release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run tauri build -- --bundles nsis,msi
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Normalize GitHub release asset names
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          $version = $env:TAG.Substring(1)
+          New-Item -ItemType Directory release-assets | Out-Null
+          $nsis = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Move-Item $nsis.FullName "release-assets/Tideland.Launcher_${version}_x64-setup.exe"
+          Move-Item "$($nsis.FullName).sig" "release-assets/Tideland.Launcher_${version}_x64-setup.exe.sig"
+          Copy-Item src-tauri/target/release/bundle/msi/*.msi release-assets/
+          Copy-Item src-tauri/target/release/bundle/msi/*.msi.sig release-assets/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-windows
+          path: release-assets/*
+          if-no-files-found: error
+
+  macos:
+    needs: validate
+    environment: launcher-release
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: npm ci
+      - run: npm run tauri build -- --target universal-apple-darwin
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Verify universal app and normalize asset names
+        run: |
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/Tideland Launcher.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "${TAG#v}"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$exe"
+          mkdir release-assets
+          cp "$app/../Tideland Launcher.app.tar.gz" release-assets/Tideland.Launcher.app.tar.gz
+          cp "$app/../Tideland Launcher.app.tar.gz.sig" release-assets/Tideland.Launcher.app.tar.gz.sig
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg release-assets/
+        env:
+          TAG: ${{ inputs.tag }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-macos
+          path: release-assets/*
+          if-no-files-found: error
+
+  draft:
+    needs: [windows, macos]
+    environment: launcher-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signed-*
+          path: release-assets
+          merge-multiple: true
+      - name: Generate signed updater manifest
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo install minisign --locked
+          node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json")); fs.writeFileSync("release-assets/updater.pub", Buffer.from(p.plugins.updater.pubkey,"base64"))'
+          for sig in release-assets/*.sig; do minisign -Vm "${sig%.sig}" -x "$sig" -p release-assets/updater.pub; done
+          printf '%s' "$RELEASE_NOTES" > release-assets/release-notes.md
+          node scripts/make-updater-manifest.mjs release-assets "$TAG" rsvora-bit/Tideland-Launcher release-assets/latest.json release-assets/release-notes.md
+          rm release-assets/updater.pub release-assets/release-notes.md
+        env:
+          TAG: ${{ inputs.tag }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release already exists. Refusing to modify any existing release." >&2; exit 1; fi
+          gh release create "$TAG" release-assets/* --draft --title "$TAG" --notes "Signed Tideland Launcher update. Review and publish this draft manually."

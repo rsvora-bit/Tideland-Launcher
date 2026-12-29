@@ -21,6 +21,7 @@ interface SettingsViewProps {
   isolatedProfileDir: string;
   launcherVersion: string;
   launcherUpdate: LauncherUpdateInfo | null;
+  launcherUpdaterError: string | null;
   checkingUpdates: boolean;
   onSaveConfig: (next: LauncherConfig) => Promise<void>;
   onPickDevRepo: () => void;
@@ -57,6 +58,7 @@ export function SettingsView({
   isolatedProfileDir,
   launcherVersion,
   launcherUpdate,
+  launcherUpdaterError,
   checkingUpdates,
   onSaveConfig,
   onPickDevRepo,
@@ -967,6 +969,7 @@ export function SettingsView({
             {launcherUpdate.releaseNotes.trim().slice(0, 500) || 'Instalační balíček pro toto zařízení je dostupný v horním oznámení.'}
           </p>
         )}
+        {launcherUpdaterError && <p role="status" className="field-hint" style={{ color: 'var(--copper)' }}>{launcherUpdaterError}</p>}
       </section>
     </>
   );

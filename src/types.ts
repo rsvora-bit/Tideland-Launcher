@@ -183,6 +183,12 @@ export interface LauncherUpdateInfo {
   installerUrl: string;
 }
 
+export interface LauncherUpdaterProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  finished: boolean;
+}
+
 export interface UpdateCheckResult {
   checkedAt: string;
   gitAvailable: boolean;
