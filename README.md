@@ -4,8 +4,8 @@ Desktopový launcher a testovací nástroj pro hru **[Tideland](https://github.c
 
 | Edice | Systém | Balíčky | Stav |
 | --- | --- | --- | --- |
-| **Windows `v0.6.0`** | Windows 10/11 (x64) | `.exe`, `.msi` | vývojová větev, nevydáno (poslední veřejná verze je [v0.5.2](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2)) |
-| **macOS `v0.6.0`** | macOS 11 a novější (Apple Silicon i Intel) | `.dmg`, `.app` | vývojová větev, nevydáno (první vydání pro macOS) |
+| **Windows `v0.6.0`** | Windows 10/11 (x64) | `.exe`, `.msi` | zdrojový kód v `main`, nevydáno (poslední veřejná verze je [v0.5.2](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.5.2)) |
+| **macOS `v0.6.0`** | macOS 11 a novější (Apple Silicon i Intel) | `.dmg`, `.app` | zdrojový kód v `main`, nevydáno (první vydání pro macOS) |
 
 Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
 
@@ -41,7 +41,7 @@ Balíček `Tideland.Launcher_0.6.0_universal.dmg` se na GitHub Releases objeví 
 
 ### Git a Node.js
 
-Pro běžné hraní launcher používá ZIP asset vydání hry. Aktuální veřejná vydání Tidelandu ale žádný ZIP asset neobsahují, takže přímé stažení stabilního buildu zatím není k dispozici. Vývojové větve lze sestavit v režimu pro vývojáře pomocí **Gitu** a **Node.js 20 nebo novější**.
+[Tideland v0.21.0](https://github.com/rsvora-bit/Tideland/releases/tag/v0.21.0) obsahuje `dist.zip` a `dist.zip.sha256`. Launcher může vydanou distribuci stáhnout přímo. Pro sestavování vývojových větví v režimu pro vývojáře potřebuješ **Git** a **Node.js 20 nebo novější**.
 
 | | Windows | macOS |
 | --- | --- | --- |
