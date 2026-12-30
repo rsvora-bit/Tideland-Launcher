@@ -75,7 +75,7 @@ export function ActionDock({
   const devMode = config.developerMode ?? false;
   const isReady =
     config.activeSource === 'dev'
-      ? !config.friendMode && devStatus.valid && devStatus.distReady
+      ? devMode && !config.friendMode && devStatus.valid && devStatus.distReady
       : activeVersionExists;
 
   const chosenBrowser = browserChoices(browsers).find(([id]) => id === config.browserChoice)?.[1];
