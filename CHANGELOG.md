@@ -2,8 +2,6 @@
 
 ## v0.6.2
 
-Připraveno, zatím nevydáno.
-
 ### Features
 
 - Stahování ukazuje skutečně naměřenou rychlost za poslední tři sekundy v MB/s, stažený objem, procenta a zbývající čas. Platí pro vydání hry i pro podepsanou aktualizaci launcheru. Přenos vývojové větve zobrazuje průběh přímo z Gitu.
