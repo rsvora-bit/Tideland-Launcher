@@ -1,3 +1,4 @@
+import { useTransferText } from '../utils/useTransfer';
 import { useEffect, useState } from 'react';
 import type {
   BrowserDetection,
@@ -72,10 +73,12 @@ export function ActionDock({
     return () => window.clearInterval(timer);
   }, [buildRunning, buildStatus?.startedAtMs]);
 
+  const transfer = useTransferText(downloadProgress);
+
   const devMode = config.developerMode ?? false;
   const isReady =
     config.activeSource === 'dev'
-      ? !config.friendMode && devStatus.valid && devStatus.distReady
+      ? devMode && !config.friendMode && devStatus.valid && devStatus.distReady
       : activeVersionExists;
 
   const chosenBrowser = browserChoices(browsers).find(([id]) => id === config.browserChoice)?.[1];
@@ -170,24 +173,7 @@ export function ActionDock({
             <span className="field-hint">
               {downloadProgress.phase === 'extracting'
                 ? `Rozbaluji ${downloadProgress.tagName}…`
-                : `Stahuji ${downloadProgress.tagName}${
-                    downloadProgress.percent !== null ? ` — ${downloadProgress.percent} %` : ''
-                  }${
-                    downloadProgress.totalBytes
-                      ? ` (${(downloadProgress.downloadedBytes / (1024 * 1024)).toFixed(1)} / ${(
-                          downloadProgress.totalBytes /
-                          (1024 * 1024)
-                        ).toFixed(1)} MB)`
-                      : ''
-                  }${
-                    downloadProgress.speedBytesPerSec
-                      ? ` · ${(downloadProgress.speedBytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`
-                      : ''
-                  }${
-                    downloadProgress.etaSeconds != null
-                      ? ` · ~${downloadProgress.etaSeconds} s`
-                      : ''
-                  }`}
+                : `Stahuji ${downloadProgress.tagName} · ${transfer}`}
             </span>
           </div>
         )}
@@ -219,15 +205,20 @@ export function ActionDock({
             </button>
           </>
         ) : !isReady ? (
-          <button
-            type="button"
-            className="btn-play"
-            disabled={Boolean(downloadProgress)}
-            onClick={onInstall}
-            title="Otevřít knihovnu a vybrat nebo stáhnout hru"
-          >
-            Vybrat / stáhnout hru
-          </button>
+          <>
+            <button
+              type="button"
+              className="btn btn-sea"
+              disabled={Boolean(downloadProgress)}
+              onClick={onInstall}
+              title="Otevřít knihovnu a vybrat nebo stáhnout hru"
+            >
+              Vybrat / stáhnout hru
+            </button>
+            <button type="button" className="btn-play" disabled title="Nejdřív stáhni nebo vyber nainstalovanou hru">
+              HRÁT
+            </button>
+          </>
         ) : updateAvailableBranch ? (
           <>
             <button type="button" className="btn" disabled={launching} onClick={onPlay}>

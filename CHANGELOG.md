@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.6.2
+
+### Features
+
+- Stahování ukazuje skutečně naměřenou rychlost za poslední tři sekundy v MB/s, stažený objem, procenta a zbývající čas. Platí pro vydání hry i pro podepsanou aktualizaci launcheru. Přenos vývojové větve zobrazuje průběh přímo z Gitu.
+- Instalátory pro Windows (EXE i MSI) mají vlastní vzhled s ostrovem za soumraku. EXE mluví česky nebo anglicky podle jazyka Windows.
+
+### Improvements
+
+- Bez nainstalované hry je tlačítko **HRÁT** viditelné, ale neaktivní. Vedle něj je **Vybrat / stáhnout hru**.
+- Lokální vývojový build jde spustit jen v režimu pro vývojáře, a to z tlačítka, klávesovou zkratkou i příkazem.
+- Pull request nově kontroluje i pravidla výběru hry a výpočet rychlosti.
+
+### Fixed
+
+- Když data přestanou chodit, launcher napíše „čekám na data“. Dřív zůstala viset poslední rychlost.
+
 ## v0.6.1
 
 - Opraveno zastavení nově spuštěného serveru při selhání otevření prohlížeče.

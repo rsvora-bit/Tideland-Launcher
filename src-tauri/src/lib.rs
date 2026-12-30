@@ -377,6 +377,12 @@ fn resolve_active_source_dirs(
     config: &LauncherConfig,
 ) -> Result<(String, String, PathBuf, bool), AppError> {
     if config.active_source == "dev" {
+        if !config.developer_mode {
+            return Err(AppError::invalid_input(
+                "Lokální dev build vyžaduje režim pro vývojáře. Nainstalujte verzi v Knihovně verzí nebo zapněte režim pro vývojáře.",
+                "developerMode blocks activeSource=dev",
+            ));
+        }
         if config.friend_mode {
             return Err(AppError::invalid_input(
                 "V režimu pro kamaráda není spouštění lokálního dev repozitáře povoleno. Vyberte nainstalovanou verzi v Knihovně verzí.",

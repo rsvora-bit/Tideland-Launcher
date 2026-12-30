@@ -65,6 +65,8 @@ WebGL2 hry náročné na GPU (kompilace shaderů, Pointer Lock, vysoké FPS pro 
 
 ## Funkce
 
+- **Stahování s měřenou rychlostí:** procenta, stažený objem, skutečné MB/s za poslední tři sekundy a zbývající čas. Neznámé údaje launcher vynechá, nic neodhaduje naslepo.
+- **HRÁT jen s připravenou hrou:** bez nainstalované verze je tlačítko neaktivní a vedle něj je cesta ke stažení. Lokální vývojový build vyžaduje režim pro vývojáře.
 - **Jasný Update Flow & 4fázový progress s ETA:** krok `1/4 → 4/4`, odhad zbývajícího času, automatická aktivace nově sestaveného slotu.
 - **Záložka Úložiště & Integrita:** rozpis místa v MB/GB, volné místo na disku, `manifest.json` (SHA-256), ověření souborů, reinstalace, odinstalace a čištění `git-cache`.
 - **Knihovna verzí & Profily:** pojmenované izolované profily prohlížeče, vlastní port a profil na slot, vlastní názvy, poznámky, vyhledávání, filtry a sledování herního času.
@@ -86,6 +88,8 @@ WebGL2 hry náročné na GPU (kompilace shaderů, Pointer Lock, vysoké FPS pro 
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\TidelandLauncher` |
 | macOS | `~/Library/Application Support/TidelandLauncher` |
+
+Program se instaluje jinam (`%LOCALAPPDATA%\Tideland Launcher`), takže aktualizace přepíše jen jeho soubory. Verze hry, zálohy savů, profily prohlížeče a nastavení zůstanou.
 
 Jinou složku si můžeš vybrat v průvodci prvním spuštěním. Kořen disku ani systémové složky launcher nepovolí. Když vlastní složka není dostupná, použije se výchozí a v logu je varování.
 
@@ -135,7 +139,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm.cmd run tauri build
 ```
 
-Instalátory najdeš v `src-tauri/target/release/bundle/`.
+Instalátory najdeš v `src-tauri/target/release/bundle/`. Jejich obrázky kreslí `scripts/generate-installer-art.mjs` při každém sestavení.
 
 ### macOS
 

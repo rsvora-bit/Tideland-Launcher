@@ -1,4 +1,5 @@
 import { hasPlayableSelection } from './utils/gameSelection';
+import { SpeedMeter, formatTransfer } from './utils/transfer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { formatBytes, launcherApi, normalizeAppError } from './api/launcher';
@@ -282,11 +283,19 @@ export function App() {
         setUpdaterProgress(null);
         return;
       }
+      const meter = new SpeedMeter();
+      let shownAt = 0;
       const unlisten = await launcherApi.onLauncherUpdateProgress((progress) => {
-        const pct = progress.totalBytes && progress.totalBytes > 0
-          ? ` ${Math.min(100, Math.round(progress.downloadedBytes / progress.totalBytes * 100))}%`
-          : '';
-        setUpdaterProgress(progress.finished ? 'Instalace připravena…' : `Stahuji aktualizaci${pct}`);
+        const now = performance.now();
+        if (progress.finished) {
+          setUpdaterProgress('Instalace připravena…');
+          return;
+        }
+        meter.add(progress.downloadedBytes, now);
+        // Every chunk reports; the text changes four times a second at most.
+        if (now - shownAt < 250 && progress.downloadedBytes !== progress.totalBytes) return;
+        shownAt = now;
+        setUpdaterProgress(`Stahuji aktualizaci · ${formatTransfer(progress.downloadedBytes, progress.totalBytes, meter.speed(now))}`);
       });
       try {
         await launcherApi.installSignedLauncherUpdate();
@@ -404,7 +413,7 @@ export function App() {
         const current = configRef.current;
         const ready = hasPlayableSelection(
           current?.activeSource, current?.friendMode,
-          Boolean(snapshot?.devStatus.valid && snapshot.devStatus.distReady),
+          Boolean(current?.developerMode && snapshot?.devStatus.valid && snapshot.devStatus.distReady),
           snapshot?.versions.map((v) => v.id) ?? []
         );
         if (!buildRunning && ready) {
@@ -669,7 +678,7 @@ export function App() {
       const current = configRef.current;
       const selectedReady = hasPlayableSelection(
         current?.activeSource, current?.friendMode,
-        Boolean(snapshot?.devStatus.valid && snapshot.devStatus.distReady),
+        Boolean(current?.developerMode && snapshot?.devStatus.valid && snapshot.devStatus.distReady),
         snapshot?.versions.map((v) => v.id) ?? []
       );
       let selectionWarning = '';
