@@ -2,8 +2,8 @@
 
 | Edice | Stav |
 | --- | --- |
-| Windows `v0.6.0` (`.exe`, `.msi`) | zdrojový kód v `main`, dosud nevydáno |
-| macOS `v0.6.0` (`.dmg`, `.app`) | zdrojový kód v `main`, dosud nevydáno |
+| Windows `v0.6.1` (`.exe`, `.msi`) | [Vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.1) |
+| macOS `v0.6.1` (`.dmg`, `.app`) | [Vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.1) |
 
 ## Hotovo v edici pro macOS
 
@@ -14,7 +14,7 @@
 - Otevírání složek ve Finderu, zástupce `.command` na ploše, ikona v řádku nabídek.
 - Univerzální balíček pro Apple Silicon a Intel s ad-hoc podpisem.
 
-## Zbývá před vydáním macOS
+## Historický plán před vydáním macOS v0.6.0
 
 - Ruční test na skutečném Macu: první spuštění přes Gatekeeper, hra v Chromu, sestavení větve, zavření okna, ikona v řádku nabídek a zástupce na ploše.
 - Jedno společné vydání `v0.6.0` s balíčky pro oba systémy a jejich `.sha256`. Kdyby macOS vycházelo samostatně, **neoznačovat ho jako „Latest“**: Windows `v0.5.2` hledá aktualizace v `releases/latest` a nabídla by balíček pro macOS.

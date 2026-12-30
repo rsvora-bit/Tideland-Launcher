@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.1
+
+- Opraveno zastavení nově spuštěného serveru při selhání otevření prohlížeče.
+- Stahování odmítne neplatný formát SHA-256 a vybírá herní archiv `dist.zip`.
+- Hlavní tlačítko bez připravené hry otevře knihovnu verzí. První stažené vydání se automaticky vybere, pokud není zvolena připravená verze.
+- Průběh stahování zobrazuje odhad zbývajícího času. Opravena správa profilů při odinstalaci a opakování kontroly aktualizací po chybě.
+
 ## v0.6.0
 
 - První vydání pro macOS: univerzální DMG pro Apple Silicon i Intel, macOS 11 a novější.

@@ -4,17 +4,17 @@ Desktopový launcher a testovací nástroj pro hru **[Tideland](https://github.c
 
 | Edice | Systém | Stažení |
 | --- | --- | --- |
-| Windows v0.6.0 | Windows 10/11 (x64) | [Stáhnout EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.0/Tideland.Launcher_0.6.0_x64-setup.exe) |
-| macOS v0.6.0 | macOS 11 a novější (Apple Silicon i Intel) | [Stáhnout DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.0/Tideland.Launcher_0.6.0_universal.dmg) |
+| Windows v0.6.1 | Windows 10/11 (x64) | [Stáhnout EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.1/Tideland.Launcher_0.6.1_x64-setup.exe) |
+| macOS v0.6.1 | macOS 11 a novější (Apple Silicon i Intel) | [Stáhnout DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.1/Tideland.Launcher_0.6.1_universal.dmg) |
 
 Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
 
 ## Stažení
 
-- **[Windows – EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.0/Tideland.Launcher_0.6.0_x64-setup.exe)**
-- **[macOS – univerzální DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.0/Tideland.Launcher_0.6.0_universal.dmg)**
+- **[Windows – EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.1/Tideland.Launcher_0.6.1_x64-setup.exe)**
+- **[macOS – univerzální DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.1/Tideland.Launcher_0.6.1_universal.dmg)**
 
-Vydání v0.6.0 obsahuje také technické soubory pro podepsané aktualizace a kontrolu integrity. Pro běžnou instalaci stačí jeden z výše uvedených souborů. Viz [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.0).
+Vydání v0.6.1 obsahuje také technické soubory pro podepsané aktualizace a kontrolu integrity. Pro běžnou instalaci stačí jeden z výše uvedených souborů. Viz [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.1).
 
 ### Windows
 
@@ -41,7 +41,7 @@ Kontrola vydání samotného launcheru používá podepsaný Tauri Updater, je o
 
 ## ZIP assety hry
 
-Pro běžné instalace musí CI repozitáře Tideland připojit ke každému stabilnímu vydání archiv webové distribuce jako `.zip` asset a jeho SHA-256 uvést v GitHub asset digestu nebo přiloženém kontrolním součtu. Launcher umí stahovat vývojové větve jako lokální build, ale tuto cestu ponechává v režimu pro vývojáře.
+Pro běžné instalace musí CI repozitáře Tideland připojit ke každému stabilnímu vydání archiv webové distribuce jako `.zip` asset a jeho SHA-256 uvést v GitHub asset digestu. Soubor .sha256 slouží k ruční kontrole. Launcher umí stahovat vývojové větve jako lokální build, ale tuto cestu ponechává v režimu pro vývojáře.
 
 ## Ukázky rozhraní
 
