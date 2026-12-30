@@ -42,7 +42,15 @@
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
         "headerImage": "target/installer-art/header.bmp",
-        "sidebarImage": "target/installer-art/sidebar.bmp"
+        "sidebarImage": "target/installer-art/sidebar.bmp",
+        "languages": [
+          "Czech",
+          "English"
+        ]
+      },
+      "wix": {
+        "bannerPath": "target/installer-art/banner.bmp",
+        "dialogImagePath": "target/installer-art/dialog.bmp"
       }
     }
   },
