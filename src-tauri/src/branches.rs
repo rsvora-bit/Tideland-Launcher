@@ -305,10 +305,48 @@ fn read_all_pipe(mut pipe: impl Read) -> Vec<u8> {
 }
 
 fn run_command_with_timeout(
+    cmd: Command,
+    timeout: Duration,
+    error_code: &'static str,
+    context_msg: &str,
+) -> Result<GitRawOutput, AppError> {
+    run_command_with_progress(cmd, timeout, error_code, context_msg, None)
+}
+
+// Git writes progress to stderr using carriage returns when --progress is set.
+fn read_progress_pipe(mut pipe: impl Read, progress: Option<Arc<dyn Fn(&str) + Send + Sync>>) -> Vec<u8> {
+    let mut result = Vec::new();
+    let mut line = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = match pipe.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        result.extend_from_slice(&buf[..n]);
+        for &b in &buf[..n] {
+            if b == b'\r' || b == b'\n' {
+                if let Some(ref callback) = progress {
+                    let text = String::from_utf8_lossy(&line);
+                    if text.starts_with("Receiving objects:") || text.starts_with("Resolving deltas:") {
+                        callback(&text);
+                    }
+                }
+                line.clear();
+            } else {
+                line.push(b);
+            }
+        }
+    }
+    result
+}
+
+fn run_command_with_progress(
     mut cmd: Command,
     timeout: Duration,
     error_code: &'static str,
     context_msg: &str,
+    progress: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 ) -> Result<GitRawOutput, AppError> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -328,7 +366,7 @@ fn run_command_with_timeout(
     let stderr_pipe = child.stderr.take();
 
     let stdout_handle = std::thread::spawn(move || stdout_pipe.map(read_all_pipe).unwrap_or_default());
-    let stderr_handle = std::thread::spawn(move || stderr_pipe.map(read_all_pipe).unwrap_or_default());
+    let stderr_handle = std::thread::spawn(move || stderr_pipe.map(|pipe| read_progress_pipe(pipe, progress)).unwrap_or_default());
 
     let start = Instant::now();
     let status = loop {
@@ -423,13 +461,23 @@ fn run_git_checked_with_timeout(
     context_msg: &str,
     timeout: Duration,
 ) -> Result<String, AppError> {
+    run_git_checked_with_progress(repo_dir, args, context_msg, timeout, None)
+}
+
+fn run_git_checked_with_progress(
+    repo_dir: Option<&Path>,
+    args: &[&str],
+    context_msg: &str,
+    timeout: Duration,
+    progress: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+) -> Result<String, AppError> {
     let mut cmd = Command::new("git");
     if let Some(dir) = repo_dir {
         cmd.arg("-C").arg(dir);
     }
     cmd.args(args);
 
-    let output = run_command_with_timeout(cmd, timeout, "GIT_ERROR", context_msg)?;
+    let output = run_command_with_progress(cmd, timeout, "GIT_ERROR", context_msg, progress)?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -448,6 +496,10 @@ fn run_git_checked_with_timeout(
 }
 
 fn ensure_internal_repo_fetched(app_data_dir: &Path) -> Result<PathBuf, AppError> {
+    ensure_internal_repo_fetched_with_progress(app_data_dir, None)
+}
+
+fn ensure_internal_repo_fetched_with_progress(app_data_dir: &Path, progress: Option<Arc<dyn Fn(&str) + Send + Sync>>) -> Result<PathBuf, AppError> {
     check_git_available()?;
     let cache_root = git_cache_root(app_data_dir);
     fs::create_dir_all(&cache_root)
@@ -459,10 +511,11 @@ fn ensure_internal_repo_fetched(app_data_dir: &Path) -> Result<PathBuf, AppError
             let _ = fs::remove_dir_all(&repo_dir);
         }
         let repo_str = repo_dir.to_string_lossy().to_string();
-        run_git_checked_with_timeout(
+        run_git_checked_with_progress(
             None,
             &[
                 "clone",
+                "--progress",
                 "--filter=blob:none",
                 "--no-checkout",
                 "--",
@@ -471,14 +524,16 @@ fn ensure_internal_repo_fetched(app_data_dir: &Path) -> Result<PathBuf, AppError
             ],
             "Nepodařilo se vytvořit interní git cache pro Tideland.",
             GIT_CLONE_TIMEOUT,
+            progress.clone(),
         )?;
     }
 
-    run_git_checked_with_timeout(
+    run_git_checked_with_progress(
         Some(&repo_dir),
-        &["fetch", "--prune", "origin"],
+        &["fetch", "--progress", "--prune", "origin"],
         "Nepodařilo se stáhnout aktualizace větví z GitHubu.",
         GIT_FETCH_TIMEOUT,
+        progress,
     )?;
 
     Ok(repo_dir)
@@ -1597,10 +1652,15 @@ async fn execute_branch_build_pipeline(
 ) -> Result<(InstalledVersion, Option<u32>, u32), AppError> {
     let app_dir_owned = app_data_dir.to_path_buf();
     let branch_owned = branch.to_string();
+    let progress_app = app.clone();
 
     let (worktree_dir, sha, commit_msg, commit_date, pkg_version, needs_npm_ci, lock_sha) =
         tokio::task::spawn_blocking(move || {
-            let repo_dir = ensure_internal_repo_fetched(&app_dir_owned)?;
+            let progress: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line| {
+                emit_branch_step(&progress_app, 1, "git", started_at_ms, estimated_total_sec,
+                    format!("1/4 Git: {line}"));
+            });
+            let repo_dir = ensure_internal_repo_fetched_with_progress(&app_dir_owned, Some(progress))?;
             let remote_ref = format!("refs/remotes/origin/{branch_owned}");
             let sha = run_git_checked(
                 Some(&repo_dir),
