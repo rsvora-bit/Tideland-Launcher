@@ -178,7 +178,7 @@ export function HomeView({
   }
 
   const isInstalledReady = isDev
-    ? !config.friendMode && devStatus.valid && devStatus.distReady
+    ? devMode && !config.friendMode && devStatus.valid && devStatus.distReady
     : activeVersion !== null;
 
   let statusBadge: { label: string; cls: string };
