@@ -404,7 +404,7 @@ export function App() {
         const current = configRef.current;
         const ready = hasPlayableSelection(
           current?.activeSource, current?.friendMode,
-          Boolean(snapshot?.devStatus.valid && snapshot.devStatus.distReady),
+          Boolean(current?.developerMode && snapshot?.devStatus.valid && snapshot.devStatus.distReady),
           snapshot?.versions.map((v) => v.id) ?? []
         );
         if (!buildRunning && ready) {
@@ -669,7 +669,7 @@ export function App() {
       const current = configRef.current;
       const selectedReady = hasPlayableSelection(
         current?.activeSource, current?.friendMode,
-        Boolean(snapshot?.devStatus.valid && snapshot.devStatus.distReady),
+        Boolean(current?.developerMode && snapshot?.devStatus.valid && snapshot.devStatus.distReady),
         snapshot?.versions.map((v) => v.id) ?? []
       );
       let selectionWarning = '';
