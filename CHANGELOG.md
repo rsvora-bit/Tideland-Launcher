@@ -1,8 +1,8 @@
 # Changelog
 
-## Nevydáno (větev `dev/launcher-install-and-play`)
+## v0.6.2
 
-Verze v souborech zůstává 0.6.1, dokud nevznikne vydání.
+Připraveno, zatím nevydáno.
 
 ### Features
 
