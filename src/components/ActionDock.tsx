@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 import type {
   BrowserDetection,
   BuildStatusEvent,
-  DevRepoStatus,
   DownloadProgressEvent,
   LauncherConfig,
   ProfileMode,
@@ -16,8 +15,9 @@ interface ActionDockProps {
   browsers: BrowserDetection;
   effectivePort: number;
   server: ServerStatus;
-  devStatus: DevRepoStatus;
-  activeVersionExists: boolean;
+  /** The selected source exists and has its `dist/index.html`. */
+  ready: boolean;
+  launchTarget: string | null;
   updateAvailableBranch: string | null;
   buildRunning: boolean;
   buildStatus: BuildStatusEvent | null;
@@ -40,8 +40,8 @@ export function ActionDock({
   browsers,
   effectivePort,
   server,
-  devStatus,
-  activeVersionExists,
+  ready,
+  launchTarget,
   updateAvailableBranch,
   buildRunning,
   buildStatus,
@@ -76,10 +76,6 @@ export function ActionDock({
   const transfer = useTransferText(downloadProgress);
 
   const devMode = config.developerMode ?? false;
-  const isReady =
-    config.activeSource === 'dev'
-      ? devMode && !config.friendMode && devStatus.valid && devStatus.distReady
-      : activeVersionExists;
 
   const chosenBrowser = browserChoices(browsers).find(([id]) => id === config.browserChoice)?.[1];
   const systemProfileLabel =
@@ -119,7 +115,7 @@ export function ActionDock({
 
         {buildRunning && (
           <div className="inline-group">
-            <div className="progress-track" aria-label="Průběh sestavení">
+            <div className="progress-track" aria-label="Průběh přípravy hry">
               <div
                 className={`progress-fill ${
                   buildStatus?.step && buildStatus?.totalSteps ? '' : 'progress-indeterminate'
@@ -136,7 +132,7 @@ export function ActionDock({
               />
             </div>
             <span className="field-hint">
-              {buildStatus?.message ?? 'Sestavuji build…'}
+              {buildStatus?.message ?? 'Připravuji hru…'}
               {buildStatus?.startedAtMs ? ` (${elapsedSec} s` : ''}
               {buildStatus?.startedAtMs && buildStatus?.estimatedTotalSec
                 ? elapsedSec > buildStatus.estimatedTotalSec
@@ -180,6 +176,11 @@ export function ActionDock({
       </div>
 
       <div className="dock-right">
+        {ready && !buildRunning && launchTarget && (
+          <span className="field-hint dock-target" title={`Spustí se: ${launchTarget}`}>
+            {launchTarget}
+          </span>
+        )}
         {(devMode || errorLogCount > 0) && (
           <button
             type="button"
@@ -197,14 +198,14 @@ export function ActionDock({
           </button>
         ) : server.running ? (
           <>
-            <button type="button" className="btn" onClick={onPlay}>
+            <button type="button" className="btn" disabled={!ready || launching} onClick={onPlay}>
               Otevřít hru
             </button>
             <button type="button" className="btn-play is-stop" onClick={onStopServer}>
               VYPNOUT
             </button>
           </>
-        ) : !isReady ? (
+        ) : !ready ? (
           <>
             <button
               type="button"

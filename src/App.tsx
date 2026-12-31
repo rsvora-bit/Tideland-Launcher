@@ -1,4 +1,5 @@
-import { hasPlayableSelection } from './utils/gameSelection';
+import { hasPlayableSelection, launchTargetLabel } from './utils/gameSelection';
+import { checksumCommand, explainUpdaterError } from './utils/installerHelp';
 import { SpeedMeter, formatTransfer } from './utils/transfer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
@@ -81,7 +82,6 @@ export function App() {
   );
   const [storedLauncherUpdate, setLauncherUpdate] = useState<import('./types').LauncherUpdateInfo | null>(null);
   const [launcherUpdateDismissed, setLauncherUpdateDismissed] = useState(false);
-  const [signedUpdate, setSignedUpdate] = useState<LauncherUpdateInfo | null>(null);
   const [updaterBusy, setUpdaterBusy] = useState(false);
   const [updaterInstallSupported, setUpdaterInstallSupported] = useState(true);
   const [updaterProgress, setUpdaterProgress] = useState<string | null>(null);
@@ -108,8 +108,9 @@ export function App() {
   const [backupReminder, setBackupReminder] = useState<{
     title: string;
     message: string;
-    onProceed: () => void;
+    source: string;
   } | null>(null);
+  const [importingBackup, setImportingBackup] = useState(false);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
   const lastBackdropKeyRef = useRef<string | null>(null);
@@ -184,23 +185,11 @@ export function App() {
     }
   }, []);
 
-  const handleCheckUpdates = useCallback(async (force: boolean, checkLauncherUpdate = true) => {
+  const handleCheckUpdates = useCallback(async (force: boolean) => {
     setCheckingUpdates(true);
     try {
-      const res = await launcherApi.checkUpdates(force, checkLauncherUpdate);
+      const res = await launcherApi.checkUpdates(force, false);
       setUpdates(res);
-      if (res.launcherUpdateChecked) {
-        try {
-          window.localStorage.setItem(LAST_LAUNCHER_CHECK_KEY, String(Date.now()));
-          if (res.launcherUpdate?.updateAvailable) {
-            window.localStorage.setItem(CACHED_LAUNCHER_UPDATE_KEY, JSON.stringify(res.launcherUpdate));
-          } else {
-            window.localStorage.removeItem(CACHED_LAUNCHER_UPDATE_KEY);
-          }
-        } catch { /* storage can be disabled */ }
-        setLauncherUpdate(res.launcherUpdate?.updateAvailable ? res.launcherUpdate : null);
-        setLauncherUpdateDismissed(false);
-      }
       if (force) {
         const pendingBranches = res.branchUpdates.filter((b) => b.updateAvailable);
         if (res.gitError && pendingBranches.length === 0) {
@@ -217,7 +206,7 @@ export function App() {
             installedAhead > 0
               ? ` (+${installedAhead} commitů)`
               : hasUninstalled
-                ? ' (zatím nesestaveno)'
+                ? ' (zatím nestaženo)'
                 : '';
           setBanner({
             kind: 'warn',
@@ -248,12 +237,10 @@ export function App() {
       const update = await launcherApi.checkSignedLauncherUpdate();
       try { window.localStorage.setItem(LAST_LAUNCHER_CHECK_KEY, String(Date.now())); } catch { /* storage may be disabled */ }
       if (update) {
-        setSignedUpdate(update);
-        const info = update;
-        setLauncherUpdate(info);
-        try { window.localStorage.setItem(CACHED_LAUNCHER_UPDATE_KEY, JSON.stringify(info)); } catch { /* storage may be disabled */ }
+        setLauncherUpdate(update);
+        if (force) setLauncherUpdateDismissed(false);
+        try { window.localStorage.setItem(CACHED_LAUNCHER_UPDATE_KEY, JSON.stringify(update)); } catch { /* storage may be disabled */ }
       } else {
-        setSignedUpdate(null);
         setLauncherUpdate(null);
         try { window.localStorage.removeItem(CACHED_LAUNCHER_UPDATE_KEY); } catch { /* storage may be disabled */ }
       }
@@ -264,7 +251,7 @@ export function App() {
         : null);
     } catch (error) {
       try { window.localStorage.removeItem(LAST_LAUNCHER_CHECK_KEY); } catch { /* storage may be disabled */ }
-      setUpdaterError(`Kontrola aktualizace launcheru selhala. ${String(error)}`);
+      setUpdaterError(`Kontrola aktualizace launcheru selhala. ${explainUpdaterError(error, isMac(platformRef.current ?? undefined))}`);
     }
   }, []);
 
@@ -277,12 +264,6 @@ export function App() {
     setUpdaterError(null);
     setUpdaterProgress('Připravuji podepsanou aktualizaci…');
     try {
-      if (!signedUpdate && !(await launcherApi.checkSignedLauncherUpdate())) {
-        setSignedUpdate(null);
-        setLauncherUpdate(null);
-        setUpdaterProgress(null);
-        return;
-      }
       const meter = new SpeedMeter();
       let shownAt = 0;
       const unlisten = await launcherApi.onLauncherUpdateProgress((progress) => {
@@ -303,12 +284,12 @@ export function App() {
         unlisten();
       }
     } catch (error) {
-      setUpdaterError(`Aktualizaci se nepodařilo nainstalovat. ${String(error)}`);
+      setUpdaterError(`Aktualizaci se nepodařilo nainstalovat. ${explainUpdaterError(error, isMac(platformRef.current ?? undefined))}`);
       setUpdaterProgress(null);
     } finally {
       setUpdaterBusy(false);
     }
-  }, [buildRunning, signedUpdate]);
+  }, [buildRunning]);
 
   useEffect(() => {
     void loadSnapshot({ silent: false }).then(() => {
@@ -323,7 +304,7 @@ export function App() {
         if (cachedLauncherUpdate) {
           setLauncherUpdate(cachedLauncherUpdate);
         }
-        void handleCheckUpdates(false, false);
+        void handleCheckUpdates(false);
         void handleCheckSignedUpdate(shouldCheckLauncherUpdate(lastLauncherCheck));
       }
     });
@@ -394,6 +375,12 @@ export function App() {
   }, [loadSnapshot, handleCheckUpdates]);
 
   const mac = isMac(snapshot?.browsers);
+  const selectionReady = hasPlayableSelection(snapshot?.config, snapshot?.devStatus, snapshot?.versions ?? []);
+
+  const handleCheckEverything = useCallback(() => {
+    void handleCheckUpdates(true);
+    void handleCheckSignedUpdate(true);
+  }, [handleCheckUpdates, handleCheckSignedUpdate]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -406,24 +393,25 @@ export function App() {
       } else if (e.key === 'F5' && !inInput) {
         e.preventDefault();
         if (!checkingUpdates) {
-          void handleCheckUpdates(true);
+          handleCheckEverything();
         }
       } else if (mod && e.key.toLowerCase() === 'enter' && !inInput) {
         e.preventDefault();
-        const current = configRef.current;
-        const ready = hasPlayableSelection(
-          current?.activeSource, current?.friendMode,
-          Boolean(current?.developerMode && snapshot?.devStatus.valid && snapshot.devStatus.distReady),
-          snapshot?.versions.map((v) => v.id) ?? []
-        );
-        if (!buildRunning && ready) {
+        if (!buildRunning && !launching && selectionReady) {
           void handlePlay();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [buildRunning, checkingUpdates, handleCheckUpdates, mac, snapshot]);
+  }, [buildRunning, checkingUpdates, handleCheckEverything, launching, mac, selectionReady]);
+
+  // A build can be deleted or finished outside the launcher; look again when its window gets the focus.
+  useEffect(() => {
+    const onFocus = () => void loadSnapshot({ silent: true });
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [loadSnapshot]);
 
   const showError = (err: unknown) => {
     const parsed = normalizeAppError(err);
@@ -471,9 +459,7 @@ export function App() {
       setBackupReminder({
         title: `Přepnutí mezi verzemi (${prevMm} → ${nextMm})`,
         message: `Přepínáte mezi rozdílnými verzemi hry (${prevMm} → ${nextMm}). Chcete si před pokračováním nejprve importovat zálohu savu (.json)?`,
-        onProceed: () => {
-          void handleSaveConfig({ ...snapshot.config, activeSource: source });
-        },
+        source,
       });
       return;
     }
@@ -587,6 +573,10 @@ export function App() {
   };
 
   const handlePlay = async () => {
+    if (!selectionReady) {
+      setBanner({ kind: 'warn', text: 'Vybraná hra není připravená. Stáhni ji nebo vyber jinou v Knihovně verzí.' });
+      return;
+    }
     setLaunching(true);
     setBanner(null);
     try {
@@ -676,11 +666,7 @@ export function App() {
         expectedSizeBytes: rel.zipAsset.sizeBytes,
       });
       const current = configRef.current;
-      const selectedReady = hasPlayableSelection(
-        current?.activeSource, current?.friendMode,
-        Boolean(current?.developerMode && snapshot?.devStatus.valid && snapshot.devStatus.distReady),
-        snapshot?.versions.map((v) => v.id) ?? []
-      );
+      const selectedReady = hasPlayableSelection(current, snapshot?.devStatus, snapshot?.versions ?? []);
       let selectionWarning = '';
       if (current && !selectedReady) {
         try {
@@ -737,22 +723,60 @@ export function App() {
     }
   };
 
-  const handleImportBackup = async () => {
+  /** Answers whether a backup was really stored, so that a cancelled dialog changes nothing else. */
+  const handleImportBackup = async (): Promise<boolean> => {
     try {
       const selected = await openDialog({
         multiple: false,
         title: 'Vyberte .json zálohu savu Tideland',
         filters: [{ name: 'JSON save', extensions: ['json'] }],
       });
-      if (!selected || Array.isArray(selected)) return;
+      if (!selected || Array.isArray(selected)) return false;
       const entry = await launcherApi.importBackup(selected);
       await loadSnapshot({ silent: true });
       setBanner({
         kind: 'success',
         text: `Záloha ${entry.fileName} byla uložena.`,
       });
+      return true;
     } catch (err) {
       showError(err);
+      return false;
+    }
+  };
+
+  /** Switches after the reminder. One save holds both the version and the wish not to be asked again. */
+  const finishBackupReminder = async (importFirst: boolean) => {
+    const reminder = backupReminder;
+    if (!reminder || importingBackup) return;
+    if (importFirst) {
+      setImportingBackup(true);
+      const stored = await handleImportBackup().finally(() => setImportingBackup(false));
+      if (!stored) return;
+    }
+    const current = configRef.current;
+    if (!current) return;
+    const suppress = suppressBackupReminder;
+    setSuppressBackupReminder(false);
+    setBackupReminder(null);
+    await handleSaveConfig({
+      ...current,
+      activeSource: reminder.source,
+      ...(suppress ? { autoBackupReminderOnSwitch: false } : {}),
+    });
+  };
+
+  const handleCopyChecksum = async (tag: string) => {
+    const command = checksumCommand(tag, mac);
+    if (!command) return;
+    try {
+      await navigator.clipboard.writeText(command);
+      setBanner({
+        kind: 'success',
+        text: `Příkaz je ve schránce. Vlož ho do ${mac ? 'Terminálu' : 'PowerShellu'}; instalátor musí být ve složce Stažené soubory. Správný soubor odpoví OK.`,
+      });
+    } catch {
+      setBanner({ kind: 'warn', text: `Schránka není dostupná. Příkaz: ${command}` });
     }
   };
 
@@ -1010,13 +1034,6 @@ export function App() {
     [logs]
   );
 
-  const activeVersionExists = useMemo(() => {
-    if (config.activeSource === 'dev') return false;
-    return (snapshot?.versions ?? []).some(
-      (ver) => `version:${ver.id}` === config.activeSource
-    );
-  }, [config.activeSource, snapshot?.versions]);
-
   return (
     <div className="launcher-shell">
       <div className="backdrop-layer" aria-hidden="true">
@@ -1086,16 +1103,19 @@ export function App() {
                 {updaterBusy ? (updaterProgress ?? 'Aktualizuji…') : updaterInstallSupported ? 'Aktualizovat' : 'Použít instalátor'}
               </button>
               <button type="button" className="btn" onClick={() => void handleOpenReleaseUrl(launcherUpdate.htmlUrl)}>Instalátor / podrobnosti</button>
-              <button type="button" className="btn" onClick={() => setLauncherUpdateDismissed(true)}>
+              <button type="button" className="btn" title="Zkopíruje příkaz, který porovná stažený instalátor s kontrolním součtem vydání" onClick={() => void handleCopyChecksum(launcherUpdate.latestTag)}>Ověřit SHA-256</button>
+              <button type="button" className="btn" disabled={updaterBusy} onClick={() => { setLauncherUpdateDismissed(true); setUpdaterError(null); }}>
                 Později
               </button>
             </section>
           </div>
         )}
-        {updaterError && !launcherUpdateDismissed && (
+        {updaterError && (
           <div style={{ padding: '0 26px' }}>
             <p role="alert" className="field-hint" style={{ color: 'var(--danger, #f88)' }}>
-              {updaterError} <button type="button" className="btn" onClick={() => void handleCheckSignedUpdate(true)}>Zkusit znovu</button>
+              {updaterError} <button type="button" className="btn" onClick={() => void handleCheckSignedUpdate(true)}>Zkusit znovu</button>{' '}
+              <button type="button" className="btn" onClick={() => void handleOpenReleaseUrl(launcherUpdate?.htmlUrl ?? 'https://github.com/rsvora-bit/Tideland-Launcher/releases/latest')}>Stáhnout ručně</button>{' '}
+              <button type="button" className="btn" onClick={() => setUpdaterError(null)}>Zavřít</button>
             </p>
           </div>
         )}
@@ -1115,7 +1135,7 @@ export function App() {
               buildRunning={buildRunning}
               buildStatus={buildStatus}
               onSelectSource={handleSelectSource}
-              onCheckUpdates={() => { void handleCheckUpdates(true, false); void handleCheckSignedUpdate(true); }}
+              onCheckUpdates={handleCheckEverything}
               onBuildBranch={handleBuildBranch}
               onDownloadRelease={(release) => void handleDownloadRelease(release)}
               onGoToVersions={() => setActiveTab('versions')}
@@ -1174,7 +1194,7 @@ export function App() {
                   count: snapshot?.storage.unpinnedDeletableCount ?? 0,
                 })
               }
-              onCheckUpdates={(force) => void handleCheckUpdates(force)}
+              onCheckUpdates={(force) => (force ? handleCheckEverything() : void handleCheckUpdates(false))}
               onBuildBranch={handleBuildBranch}
               onToggleTrackBranch={handleToggleTrackBranch}
               onDownloadRelease={handleDownloadRelease}
@@ -1226,7 +1246,7 @@ export function App() {
               error={loadError}
               backups={snapshot?.backups ?? []}
               dataDir={snapshot?.dataDir ?? ''}
-              onImportBackup={handleImportBackup}
+              onImportBackup={() => void handleImportBackup()}
               onExportBackup={handleExportBackup}
               onSetBackupLabel={(id, label) => void handleSetBackupLabel(id, label)}
               onRequestDeleteBackup={(entry) =>
@@ -1269,7 +1289,7 @@ export function App() {
               onImportConfig={() => void handleImportConfig()}
               onReopenWizard={() => setWizardManualOpen(true)}
               onOpenFolder={handleOpenFolder}
-              onCheckUpdates={() => { void handleCheckUpdates(true, false); void handleCheckSignedUpdate(true); }}
+              onCheckUpdates={handleCheckEverything}
             />
           )}
 
@@ -1310,8 +1330,8 @@ export function App() {
           }
           effectivePort={effectivePort}
           server={server}
-          devStatus={devStatus}
-          activeVersionExists={activeVersionExists}
+          ready={selectionReady}
+          launchTarget={launchTargetLabel(config, devStatus, snapshot?.versions ?? [])}
           updateAvailableBranch={
             (() => {
               const av = (snapshot?.versions ?? []).find(
@@ -1406,6 +1426,7 @@ export function App() {
               <button
                 type="button"
                 className="btn"
+                disabled={importingBackup}
                 onClick={() => {
                   setSuppressBackupReminder(false);
                   setBackupReminder(null);
@@ -1416,32 +1437,16 @@ export function App() {
               <button
                 type="button"
                 className="btn btn-sea"
-                onClick={() => {
-                  const proceed = backupReminder.onProceed;
-                  const suppress = suppressBackupReminder;
-                  setSuppressBackupReminder(false);
-                  setBackupReminder(null);
-                  if (suppress && snapshot) {
-                    void handleSaveConfig({ ...snapshot.config, autoBackupReminderOnSwitch: false });
-                  }
-                  void handleImportBackup().then(() => proceed());
-                }}
+                disabled={importingBackup}
+                onClick={() => void finishBackupReminder(true)}
               >
-                Importovat zálohu (.json)
+                {importingBackup ? 'Importuji…' : 'Importovat zálohu (.json)'}
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  const proceed = backupReminder.onProceed;
-                  const suppress = suppressBackupReminder;
-                  setSuppressBackupReminder(false);
-                  setBackupReminder(null);
-                  if (suppress && snapshot) {
-                    void handleSaveConfig({ ...snapshot.config, autoBackupReminderOnSwitch: false });
-                  }
-                  proceed();
-                }}
+                disabled={importingBackup}
+                onClick={() => void finishBackupReminder(false)}
               >
                 Pokračovat rovnou
               </button>

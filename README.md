@@ -4,29 +4,49 @@ Desktopový launcher a testovací nástroj pro hru **[Tideland](https://github.c
 
 | Edice | Systém | Stažení |
 | --- | --- | --- |
-| Windows v0.6.2 | Windows 10/11 (x64) | [Stáhnout EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.2/Tideland.Launcher_0.6.2_x64-setup.exe) |
-| macOS v0.6.2 | macOS 11 a novější (Apple Silicon i Intel) | [Stáhnout DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.2/Tideland.Launcher_0.6.2_universal.dmg) |
+| Windows v0.7.0 | Windows 10/11 (x64) | [Stáhnout EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_x64-setup.exe) |
+| macOS v0.7.0 | macOS 11 a novější (Apple Silicon i Intel) | [Stáhnout DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_universal.dmg) |
 
 Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
 
 ## Stažení
 
-- **[Windows – EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.2/Tideland.Launcher_0.6.2_x64-setup.exe)**
-- **[macOS – univerzální DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.6.2/Tideland.Launcher_0.6.2_universal.dmg)**
+- **[Windows – EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_x64-setup.exe)**
+- **[macOS – univerzální DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_universal.dmg)**
 
-Vydání v0.6.2 obsahuje také technické soubory pro podepsané aktualizace a kontrolu integrity. Pro běžnou instalaci stačí jeden z výše uvedených souborů. Viz [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.2).
+Vydání v0.7.0 obsahuje také technické soubory pro podepsané aktualizace a kontrolu integrity. Bez nich by nefungovala automatická aktualizace, proto ve vydání zůstávají. Pro běžnou instalaci stačí jeden z výše uvedených souborů. Viz [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.7.0).
 
 ### Windows
 
-Spusť EXE instalátor. Windows SmartScreen může zobrazit upozornění, protože instalátor nemá certifikát vydavatele. Kontrolní součet lze ověřit pomocí `Get-FileHash -Algorithm SHA256` a souboru `.sha256` z vydání.
+Spusť EXE instalátor. Mluví česky nebo anglicky.
+
+**SmartScreen a antivirus:** instalátor nemá placený certifikát vydavatele, proto ho Windows ani antiviry neznají.
+
+- SmartScreen může napsat „Systém Windows ochránil váš počítač“. Pokračuje se přes **Další informace → Přesto spustit**.
+- Avast a další antiviry mohou nový nepodepsaný program podržet, spustit v izolovaném prostředí nebo dát do karantény. Může jít o falešný poplach, launcher to ale zvenku nedokáže zaručit.
+- Než cokoli povolíš, ověř, že máš soubor z tohoto repozitáře a že souhlasí jeho kontrolní součet. Antivirus kvůli launcheru nevypínej. Když součet nesouhlasí, soubor smaž.
+
+Příkaz pro PowerShell, stažený instalátor musí být ve složce Stažené soubory. Správný soubor odpoví `OK`:
+
+```powershell
+$s = curl.exe -fsSL "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_x64-setup.exe.sha256"; if (!$s) { 'SOUCET NELZE STAHNOUT' } elseif ((Get-FileHash "$HOME\Downloads\Tideland.Launcher_0.7.0_x64-setup.exe" -Algorithm SHA256).Hash -eq ($s -split '\s+')[0]) { 'OK' } else { 'NESOUHLASI' }
+```
+
+Stejný příkaz zkopíruje launcher tlačítkem **Ověřit SHA-256** v oznámení o nové verzi. Součet potvrdí, že se soubor při stažení nepoškodil a je shodný s vydáním. Certifikát vydavatele nenahrazuje.
 
 ### macOS
 
-Otevři DMG a přetáhni **Tideland Launcher** do složky **Aplikace**. Aplikace není notarizovaná u Applu, proto může macOS vyžadovat povolení v **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít**.
+Otevři DMG a přetáhni **Tideland Launcher** do složky **Aplikace**. Aplikace není notarizovaná u Applu, proto ji Gatekeeper při prvním spuštění zastaví. Povolíš ji v **Nastavení systému → Soukromí a zabezpečení → Přesto otevřít**. Gatekeeper celý nevypínej.
+
+Kontrolní součet ověříš v Terminálu:
+
+```bash
+cd ~/Downloads && curl -fsSL "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_universal.dmg.sha256" | shasum -a 256 -c -
+```
 
 ### Git a Node.js
 
-[Tideland v0.21.0](https://github.com/rsvora-bit/Tideland/releases/tag/v0.21.0) obsahuje `dist.zip` a `dist.zip.sha256`. Launcher může vydanou distribuci stáhnout přímo. Pro sestavování vývojových větví v režimu pro vývojáře potřebuješ **Git** a **Node.js 20 nebo novější**.
+[Tideland v0.21.0](https://github.com/rsvora-bit/Tideland/releases/tag/v0.21.0) obsahuje `dist.zip` a `dist.zip.sha256`. Launcher může vydanou distribuci stáhnout přímo. Pro stažení vývojových větví, které se připravují přímo v počítači, potřebuješ **Git** a **Node.js 20 nebo novější**.
 
 | | Windows | macOS |
 | --- | --- | --- |
@@ -66,8 +86,8 @@ WebGL2 hry náročné na GPU (kompilace shaderů, Pointer Lock, vysoké FPS pro 
 ## Funkce
 
 - **Stahování s měřenou rychlostí:** procenta, stažený objem, skutečné MB/s za poslední tři sekundy a zbývající čas. Neznámé údaje launcher vynechá, nic neodhaduje naslepo.
-- **HRÁT jen s připravenou hrou:** bez nainstalované verze je tlačítko neaktivní a vedle něj je cesta ke stažení. Lokální vývojový build vyžaduje režim pro vývojáře.
-- **Jasný Update Flow & 4fázový progress s ETA:** krok `1/4 → 4/4`, odhad zbývajícího času, automatická aktivace nově sestaveného slotu.
+- **HRÁT jen s připravenou hrou:** tlačítko se rozsvítí, jen když vybraná verze opravdu existuje, a vedle něj je napsáno, co se spustí. Když vybraná verze chybí, launcher nespustí jinou. Lokální vývojový build vyžaduje režim pro vývojáře.
+- **Jasný Update Flow & 4fázový progress s ETA:** krok `1/4 → 4/4`, odhad zbývajícího času, automatická aktivace nově stažené větve.
 - **Záložka Úložiště & Integrita:** rozpis místa v MB/GB, volné místo na disku, `manifest.json` (SHA-256), ověření souborů, reinstalace, odinstalace a čištění `git-cache`.
 - **Knihovna verzí & Profily:** pojmenované izolované profily prohlížeče, vlastní port a profil na slot, vlastní názvy, poznámky, vyhledávání, filtry a sledování herního času.
 - **Benchmarky (A/B + historie):** porovnání dvou JSON exportů výkonu, ukládání běhů a SVG trendový graf FPS.

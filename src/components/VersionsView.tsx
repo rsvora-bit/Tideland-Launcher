@@ -145,7 +145,7 @@ export function VersionsView({
           <h1 className="view-title">Knihovna verzí &amp; větví</h1>
           <p className="view-subtitle">
             {config.friendMode
-              ? 'Oficiální verze z GitHub Releases, sestavení větve main a lokální .zip buildy.'
+              ? 'Oficiální verze z GitHub Releases, stažení větve main a lokální .zip buildy.'
               : 'Interní git-cache pro větve main / dev/*, import .zip buildů i GitHub Releases.'}
           </p>
         </div>
@@ -187,8 +187,8 @@ export function VersionsView({
               Větve repozitáře ({visibleBranches.length})
             </h2>
             <span className="field-hint">
-              Buildy probíhají izolovaně v interní složce <code>git-cache</code> — nikdy nemění
-              tvůj lokální pracovní repozitář.
+              Větev se stáhne z repozitáře do interní složky <code>git-cache</code> a tam se připraví ke
+              hraní. Tvůj pracovní repozitář se nikdy nemění.
             </span>
           </div>
           {updates && (
@@ -240,7 +240,7 @@ export function VersionsView({
                       {info?.updateAvailable && (
                         <span className="badge badge-warn">
                           {info.notInstalledYet
-                            ? 'Zatím nesestaveno'
+                            ? 'Zatím nestaženo'
                             : info.commitsAhead !== null
                               ? `+${info.commitsAhead} nových commitů`
                               : 'Novější commit'}
@@ -289,15 +289,16 @@ export function VersionsView({
                       type="button"
                       className="btn btn-sea"
                       disabled={buildRunning}
+                      title={`Stáhne větev ${branch.name} z repozitáře Tideland a připraví ji ke hraní. Potřebuje Git a Node.js, trvá obvykle několik minut.`}
                       onClick={() => onBuildBranch(branch.name)}
                     >
                       {buildRunning
-                        ? 'Probíhá build…'
+                        ? 'Připravuji…'
                         : info?.installedVersionId
                           ? info.updateAvailable
-                            ? 'Sestavit aktualizaci'
-                            : 'Přestavit'
-                          : 'Sestavit větev'}
+                            ? 'Stáhnout aktualizaci'
+                            : 'Znovu stáhnout'
+                          : 'Stáhnout větev'}
                     </button>
                   </div>
                 </div>
@@ -334,7 +335,7 @@ export function VersionsView({
           <div className="empty-state">
             <strong>Zatím nemáte nainstalovaný žádný build</strong>
             <span>
-              Klikněte na „Sestavit větev“ výše nebo na „+ Importovat .zip build“.
+              Klikněte na „Stáhnout větev“ výše nebo na „+ Importovat .zip build“.
             </span>
           </div>
         ) : (
@@ -736,7 +737,7 @@ export function VersionsView({
                           type="button"
                           className="btn btn-sea"
                           disabled={buildRunning}
-                          title="Sestaví se automaticky z tagu"
+                          title="Stáhne se zdrojový kód vydání a hra se z něj připraví"
                           onClick={() => onBuildTag(rel)}
                         >
                           Nainstalovat

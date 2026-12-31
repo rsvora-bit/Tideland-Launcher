@@ -211,7 +211,7 @@ export function ChangelogPanel({
         renderSections(
           changelog,
           emptyHint ??
-            'Připojte lokální dev repozitář nebo sestavte větev přes interní git-cache.'
+            'Připojte lokální dev repozitář nebo stáhněte větev v Knihovně verzí.'
         )}
 
       {tab === 'releaseNotes' &&
