@@ -2,15 +2,19 @@ import { useMemo, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { launcherApi } from '../api/launcher';
 import type { SavedBenchmarkRun } from '../types';
+import { BenchmarkChart } from './BenchmarkChart';
 import { compareBenchmarks, parseBenchmarkMetrics } from '../utils/benchmarkCompare';
 
 interface BenchmarksViewProps {
   savedRuns: SavedBenchmarkRun[];
   onRefresh: () => void;
   onError: (err: unknown) => void;
+  launchTarget: string | null;
+  canRun: boolean;
+  onRun: () => void;
 }
 
-export function BenchmarksView({ savedRuns, onRefresh, onError }: BenchmarksViewProps) {
+export function BenchmarksView({ savedRuns, onRefresh, onError, launchTarget, canRun, onRun }: BenchmarksViewProps) {
   const [runA, setRunA] = useState<{ name: string; data: unknown } | null>(null);
   const [runB, setRunB] = useState<{ name: string; data: unknown } | null>(null);
   const [saveLabel, setSaveLabel] = useState('');
@@ -72,23 +76,18 @@ export function BenchmarksView({ savedRuns, onRefresh, onError }: BenchmarksView
     }
   };
 
-  // Build SVG trend points for saved runs
   const chartData = useMemo(() => {
-    return savedRuns.map((r) => {
+    return [...savedRuns].sort((a, b) => a.savedAt.localeCompare(b.savedAt)).map((r) => {
       const m = parseBenchmarkMetrics(r.data);
       return {
         id: r.id,
         label: r.label,
+        savedAt: r.savedAt,
         avgFps: m.avgFps,
         low1: m.onePercentLow,
       };
     });
   }, [savedRuns]);
-
-  const maxFps = Math.max(
-    60,
-    ...chartData.map((d) => Math.max(d.avgFps ?? 0, d.low1 ?? 0))
-  );
 
   return (
     <>
@@ -99,6 +98,15 @@ export function BenchmarksView({ savedRuns, onRefresh, onError }: BenchmarksView
             Porovnání dvou JSON exportů výkonu (FPS, 1% low, P95/P99) a historie trendů.
           </p>
         </div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={!canRun}
+          title="Spustí hru bez limitu FPS a bez VSync ve vlastním profilu, takže tvoje savy zůstanou stranou. Benchmark pak spusť v menu hry a ulož JSON."
+          onClick={onRun}
+        >
+          Spustit k měření{launchTarget ? `: ${launchTarget.length > 40 ? `${launchTarget.slice(0, 39)}…` : launchTarget}` : ''}
+        </button>
       </div>
 
       <section className="glass-card">
@@ -189,37 +197,7 @@ export function BenchmarksView({ savedRuns, onRefresh, onError }: BenchmarksView
         </div>
 
         {chartData.length >= 2 && (
-          <svg
-            viewBox="0 0 640 160"
-            style={{ width: '100%', height: '160px', marginBottom: '12px', background: 'rgba(0,0,0,0.2)', borderRadius: '8px' }}
-            aria-label="Trend FPS napříč uloženými benchmarky"
-          >
-            <polyline
-              fill="none"
-              stroke="#d98f62"
-              strokeWidth="2.5"
-              points={chartData
-                .map((d, idx) => {
-                  const x = 30 + (idx / Math.max(1, chartData.length - 1)) * 580;
-                  const y = 135 - ((d.avgFps ?? 0) / maxFps) * 110;
-                  return `${x},${y}`;
-                })
-                .join(' ')}
-            />
-            <polyline
-              fill="none"
-              stroke="#83b9b2"
-              strokeWidth="2"
-              strokeDasharray="4 3"
-              points={chartData
-                .map((d, idx) => {
-                  const x = 30 + (idx / Math.max(1, chartData.length - 1)) * 580;
-                  const y = 135 - ((d.low1 ?? 0) / maxFps) * 110;
-                  return `${x},${y}`;
-                })
-                .join(' ')}
-            />
-          </svg>
+          <BenchmarkChart runs={chartData} />
         )}
 
         {savedRuns.length === 0 ? (

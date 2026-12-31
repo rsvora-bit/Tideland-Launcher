@@ -20,5 +20,5 @@ export function useTransferText(progress: DownloadProgressEvent | null): string 
   }, [progress]);
 
   if (!progress || progress.phase !== 'downloading') return '';
-  return formatTransfer(progress.downloadedBytes, progress.totalBytes, meter.current.speed(performance.now()));
+  return formatTransfer(progress.downloadedBytes, progress.totalBytes, meter.current.speed(performance.now()) ?? progress.speedBytesPerSec ?? null);
 }

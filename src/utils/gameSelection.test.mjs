@@ -27,3 +27,9 @@ test('the label names what will be started', () => {
   assert.equal(launchTargetLabel({ activeSource: 'version:a' }, {}, [{ id: 'a', name: 'Main', customLabel: null }]), 'Main');
   assert.equal(launchTargetLabel({ activeSource: 'version:b' }, {}, [{ id: 'a', name: 'Main', customLabel: null }]), null);
 });
+test('a folder outside of the library is playable only while it exists', () => {
+  const external = { activeSource: 'external', friendMode: true, developerMode: false, externalGamePath: 'C:\\Hry\\dist' };
+  assert.equal(hasPlayableSelection(external, null, [{ id: 'a' }], true), true);
+  assert.equal(hasPlayableSelection(external, null, [{ id: 'a' }]), false);
+  assert.match(launchTargetLabel(external, {}, []), /Hry/);
+});

@@ -128,6 +128,17 @@ pub struct LauncherConfig {
     pub terms_accepted_version: Option<String>,
     #[serde(default)]
     pub custom_data_dir: Option<String>,
+    /// Build outside of the library, played as the source `external`.
+    #[serde(default)]
+    pub external_game_path: Option<String>,
+    /// Folders searched for the game besides downloads, desktop and documents.
+    #[serde(default)]
+    pub game_scan_dirs: Vec<String>,
+    #[serde(default)]
+    pub hidden_found_games: Vec<String>,
+    /// Tracked branches whose updates are fetched at the start without asking.
+    #[serde(default)]
+    pub auto_download_branches: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -230,6 +241,10 @@ impl Default for LauncherConfig {
             first_run_completed: false,
             terms_accepted_version: None,
             custom_data_dir: None,
+            external_game_path: None,
+            game_scan_dirs: Vec::new(),
+            hidden_found_games: Vec::new(),
+            auto_download_branches: Vec::new(),
         }
     }
 }
@@ -373,7 +388,14 @@ pub fn validate_config(config: &LauncherConfig) -> Result<(), AppError> {
         ));
     }
 
-    if config.active_source != "dev" {
+    if config.active_source == "external" {
+        if config.external_game_path.as_deref().is_none_or(|p| p.trim().is_empty()) {
+            return Err(AppError::invalid_input(
+                "Není vybraná složka se hrou.",
+                "activeSource=external without externalGamePath",
+            ));
+        }
+    } else if config.active_source != "dev" {
         let Some(version_id) = config.active_source.strip_prefix("version:") else {
             return Err(AppError::invalid_input(
                 "Neplatný aktivní zdroj buildu.",
@@ -397,7 +419,7 @@ pub fn validate_config(config: &LauncherConfig) -> Result<(), AppError> {
         }
     }
 
-    for branch in &config.tracked_branches {
+    for branch in config.tracked_branches.iter().chain(&config.auto_download_branches) {
         if !is_safe_branch_name(branch) {
             return Err(AppError::invalid_input(
                 format!("Název sledované větve '{branch}' obsahuje nepovolené znaky."),
@@ -485,7 +507,11 @@ pub fn load_config_from_path(path: &Path) -> ConfigLoadResult {
                 fixes.push("oddělený port kanálů vypnut kvůli portu 65535".to_string());
             }
 
+            let external_ready = cfg.active_source == "external"
+                && cfg.external_game_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+            cfg.auto_download_branches.retain(|b| is_safe_branch_name(b));
             if cfg.active_source != "dev"
+                && !external_ready
                 && cfg
                     .active_source
                     .strip_prefix("version:")
@@ -728,6 +754,10 @@ mod tests {
             first_run_completed: false,
             terms_accepted_version: None,
             custom_data_dir: None,
+            external_game_path: Some("T:\\Hry\\Tideland\\dist".to_string()),
+            game_scan_dirs: vec!["T:\\Hry".to_string()],
+            hidden_found_games: Vec::new(),
+            auto_download_branches: vec!["main".to_string()],
         };
 
         save_config_atomic(&cfg_path, &cfg).expect("save");
@@ -736,6 +766,21 @@ mod tests {
         assert_eq!(loaded.config, cfg);
         assert_eq!(effective_port_for_source(&cfg, true), 5175);
         assert_eq!(effective_port_for_source(&cfg, false), 5174);
+    }
+
+    #[test]
+    fn external_source_needs_a_folder() {
+        let mut cfg = LauncherConfig { active_source: "external".to_string(), ..Default::default() };
+        assert!(validate_config(&cfg).is_err());
+        cfg.external_game_path = Some("T:\\Hry\\dist".to_string());
+        assert!(validate_config(&cfg).is_ok());
+        cfg.auto_download_branches = vec!["--upload-pack".to_string()];
+        assert!(validate_config(&cfg).is_err());
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"activeSource":"external"}"#).expect("write");
+        assert_eq!(load_config_from_path(&path).config.active_source, "dev");
     }
 
     #[test]

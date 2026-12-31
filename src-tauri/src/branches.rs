@@ -276,6 +276,17 @@ pub fn parse_ls_remote_heads(stdout: &str) -> Vec<RemoteBranchInfo> {
     branches
 }
 
+/// Commits between two builds. It reads the internal clone only and never the network.
+pub fn commits_between(app_data_dir: &Path, old: &str, new: &str) -> Result<Vec<BranchCommitSummary>, AppError> {
+    let repo = git_cache_repo_dir(app_data_dir);
+    if !repo.is_dir() || !is_safe_commit_sha(old) || !is_safe_commit_sha(new) || same_commit_sha(old, new) {
+        return Ok(Vec::new());
+    }
+    let range = format!("{old}..{new}");
+    run_git_checked(Some(&repo), &["log", "--oneline", "--no-merges", "-n", "30", &range, "--"], "Čtení změn od posledního hraní")
+        .map(|out| parse_git_log_oneline(&out, 30))
+}
+
 pub fn parse_git_log_oneline(stdout: &str, max_items: usize) -> Vec<BranchCommitSummary> {
     stdout
         .lines()

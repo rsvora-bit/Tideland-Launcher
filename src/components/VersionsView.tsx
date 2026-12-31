@@ -11,8 +11,15 @@ import type {
   UpdateCheckResult,
 } from '../types';
 import { ChangelogPanel } from './ChangelogPanel';
+import { DownloadHistory } from './DownloadHistory';
+import { FoundGames, type FoundGamesProps } from './FoundGames';
+import type { DownloadRecord } from '../utils/downloadHistory';
 
 interface VersionsViewProps {
+  found: FoundGamesProps;
+  downloads: readonly DownloadRecord[];
+  onRetryDownload: (record: DownloadRecord) => void;
+  onClearDownloads: () => void;
   loading: boolean;
   config: LauncherConfig;
   versions: InstalledVersion[];
@@ -72,6 +79,10 @@ export function VersionsView({
   onBuildTag,
   onOpenReleaseUrl,
   onOpenVersionsFolder,
+  found,
+  downloads,
+  onRetryDownload,
+  onClearDownloads,
 }: VersionsViewProps) {
   const [openNotesTag, setOpenNotesTag] = useState<string | null>(null);
   const [parsedNotes, setParsedNotes] = useState<Record<string, StructuredChangelog>>({});
@@ -453,6 +464,7 @@ export function VersionsView({
                         type="button"
                         className="btn"
                         onClick={() => {
+                          setPortError(null);
                           if (isEditing) {
                             setEditingId(null);
                           } else {
@@ -616,6 +628,15 @@ export function VersionsView({
           </div>
         )}
       </section>
+
+      <FoundGames {...found} />
+
+      <DownloadHistory
+        records={downloads}
+        busy={buildRunning || downloadProgress !== null}
+        onRetry={onRetryDownload}
+        onClear={onClearDownloads}
+      />
 
       <section className="glass-card">
         <div className="card-header-row">

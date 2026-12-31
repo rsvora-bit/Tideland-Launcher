@@ -11,6 +11,9 @@ import type {
   UpdateCheckResult,
 } from '../types';
 import { ChangelogPanel } from './ChangelogPanel';
+import { useElapsedSeconds } from '../utils/useElapsedSeconds';
+import { SinceLastPlayed } from './SinceLastPlayed';
+import { FoundGames, shortPath, type FoundGamesProps } from './FoundGames';
 import { hasPlayableSelection } from '../utils/gameSelection';
 import { compareVersions } from '../utils/semver';
 
@@ -34,6 +37,8 @@ interface HomeViewProps {
   onOpenReleaseUrl: (url: string) => void;
   onApplyPreset: (preset: import('../types').LaunchPreset) => void;
   onRetry: () => void;
+  externalReady: boolean;
+  found: FoundGamesProps;
 }
 
 export function HomeView({
@@ -56,24 +61,13 @@ export function HomeView({
   onOpenReleaseUrl,
   onApplyPreset,
   onRetry,
+  externalReady,
+  found,
 }: HomeViewProps) {
   const [expandedChangelogOpen, setExpandedChangelogOpen] = useState(false);
   const [showChangelogCard, setShowChangelogCard] = useState(false);
   const [parsedReleaseNotes, setParsedReleaseNotes] = useState<StructuredChangelog | null>(null);
-  const [elapsedSec, setElapsedSec] = useState(0);
-
-  useEffect(() => {
-    if (!buildRunning || !buildStatus?.startedAtMs) {
-      setElapsedSec(0);
-      return;
-    }
-    const update = () => {
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - buildStatus.startedAtMs!) / 1000)));
-    };
-    update();
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
-  }, [buildRunning, buildStatus?.startedAtMs]);
+  const elapsedSec = useElapsedSeconds(buildRunning, buildStatus?.startedAtMs);
 
   useEffect(() => {
     if (!expandedChangelogOpen) return;
@@ -86,7 +80,8 @@ export function HomeView({
 
   const devMode = config.developerMode ?? false;
   const isDev = config.activeSource === 'dev';
-  const activeVersion = !isDev
+  const isExternal = config.activeSource === 'external';
+  const activeVersion = !isDev && !isExternal
     ? versions.find((v) => `version:${v.id}` === config.activeSource) ?? null
     : null;
 
@@ -179,7 +174,7 @@ export function HomeView({
     );
   }
 
-  const isInstalledReady = hasPlayableSelection(config, devStatus, versions);
+  const isInstalledReady = hasPlayableSelection(config, devStatus, versions, externalReady);
 
   let statusBadge: { label: string; cls: string };
   if (server.running) {
@@ -205,7 +200,10 @@ export function HomeView({
           : activeVersion.branch?.startsWith('dev/')
             ? `Tideland — Dev (${activeVersion.version})`
             : activeVersion.name)
-      : 'Tideland';
+      : isExternal
+        ? 'Tideland — Složka v počítači'
+        : 'Tideland';
+  const gamePath = isExternal ? (config.externalGamePath ?? null) : (activeVersion?.distPath ?? null);
 
   const lastUpdateDate = activeVersion
     ? activeVersion.commitDate || activeVersion.installedAt
@@ -252,6 +250,15 @@ export function HomeView({
                   <> <code className="inline-code-chip">{activeVersion.commitSha.slice(0, 7)}</code></>
                 )}
               </p>
+            )}
+
+            {gamePath && isInstalledReady && (
+              <div className="inline-group" style={{ marginTop: '6px', flexWrap: 'wrap' }}>
+                <span className="field-hint">Kde je:</span>
+                <code className="inline-code-chip" title={gamePath}>{shortPath(gamePath)}</code>
+                <button type="button" className="inline-link" onClick={() => found.onShow(gamePath)}>Otevřít složku</button>
+                <button type="button" className="inline-link" onClick={() => found.onCopyPath(gamePath)}>Kopírovat cestu</button>
+              </div>
             )}
 
             {activeBranchUpdate?.updateAvailable && (
@@ -417,7 +424,7 @@ export function HomeView({
 
         {(!isInstalledReady || newerStableRelease) && !buildRunning && (
           <div className="empty-state" style={{ marginTop: '4px' }}>
-            <strong>{isInstalledReady ? `Nové stabilní vydání ${newerStableRelease?.tagName} je dostupné` : 'Vybraný kanál ještě není nainstalovaný'}</strong>
+            <strong>{isInstalledReady ? `Nové stabilní vydání ${newerStableRelease?.tagName} je dostupné` : isExternal ? 'Vybraná složka se hrou už neexistuje' : 'Vybraný kanál ještě není nainstalovaný'}</strong>
             <span>{isInstalledReady ? 'Aktualizuj stávající výběr novým stabilním vydáním.' : 'Stabilní vydání stáhneš přímo tady. Vývojovou větev lze stáhnout v režimu pro vývojáře.'}</span>
             <div className="inline-group" style={{ marginTop: '10px', flexWrap: 'wrap' }}>
               {downloadableStableRelease ? (
@@ -460,7 +467,18 @@ export function HomeView({
         )}
       </section>
 
-      {versions.length === 0 && !(devMode && !config.friendMode && devStatus.distReady) && (
+      <SinceLastPlayed
+        selected={activeVersion}
+        versions={versions}
+        releases={lastUpdates?.releases ?? []}
+        onOpenReleaseUrl={onOpenReleaseUrl}
+      />
+
+      {!isInstalledReady && (found.searching || (found.report?.games.some((game) => !found.hidden.includes(game.path)) ?? false)) && (
+        <FoundGames {...found} />
+      )}
+
+      {versions.length === 0 && !isExternal && !(devMode && !config.friendMode && devStatus.distReady) && (
         <section className="glass-card">
           <div className="empty-state" style={{ textAlign: 'left', padding: '12px 4px' }}>
             <h2 className="card-title" style={{ marginBottom: '6px' }}>

@@ -4,17 +4,17 @@ Desktopový launcher a testovací nástroj pro hru **[Tideland](https://github.c
 
 | Edice | Systém | Stažení |
 | --- | --- | --- |
-| Windows v0.7.0 | Windows 10/11 (x64) | [Stáhnout EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_x64-setup.exe) |
-| macOS v0.7.0 | macOS 11 a novější (Apple Silicon i Intel) | [Stáhnout DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_universal.dmg) |
+| Windows v0.8.0 | Windows 10/11 (x64) | [Stáhnout EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.8.0/Tideland.Launcher_0.8.0_x64-setup.exe) |
+| macOS v0.8.0 | macOS 11 a novější (Apple Silicon i Intel) | [Stáhnout DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.8.0/Tideland.Launcher_0.8.0_universal.dmg) |
 
 Obě edice vznikají ze stejného kódu. Používáním launcheru souhlasíš s [podmínkami použití (`TERMS.md`)](TERMS.md).
 
 ## Stažení
 
-- **[Windows – EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_x64-setup.exe)**
-- **[macOS – univerzální DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_universal.dmg)**
+- **[Windows – EXE](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.8.0/Tideland.Launcher_0.8.0_x64-setup.exe)**
+- **[macOS – univerzální DMG](https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.8.0/Tideland.Launcher_0.8.0_universal.dmg)**
 
-Vydání v0.7.0 obsahuje také technické soubory pro podepsané aktualizace a kontrolu integrity. Bez nich by nefungovala automatická aktualizace, proto ve vydání zůstávají. Pro běžnou instalaci stačí jeden z výše uvedených souborů. Viz [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.7.0).
+Vydání v0.8.0 obsahuje také technické soubory pro podepsané aktualizace a kontrolu integrity. Bez nich by nefungovala automatická aktualizace, proto ve vydání zůstávají. Pro běžnou instalaci stačí jeden z výše uvedených souborů. Viz [GitHub Releases](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.8.0).
 
 ### Windows
 
@@ -29,10 +29,10 @@ Spusť EXE instalátor. Mluví česky nebo anglicky.
 Příkaz pro PowerShell, stažený instalátor musí být ve složce Stažené soubory. Správný soubor odpoví `OK`:
 
 ```powershell
-$s = curl.exe -fsSL "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_x64-setup.exe.sha256"; if (!$s) { 'SOUCET NELZE STAHNOUT' } elseif ((Get-FileHash "$HOME\Downloads\Tideland.Launcher_0.7.0_x64-setup.exe" -Algorithm SHA256).Hash -eq ($s -split '\s+')[0]) { 'OK' } else { 'NESOUHLASI' }
+$s = curl.exe -fsSL "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.8.0/Tideland.Launcher_0.8.0_x64-setup.exe.sha256"; if (!$s) { 'SOUCET NELZE STAHNOUT' } elseif ((Get-FileHash "$HOME\Downloads\Tideland.Launcher_0.8.0_x64-setup.exe" -Algorithm SHA256).Hash -eq ($s -split '\s+')[0]) { 'OK' } else { 'NESOUHLASI' }
 ```
 
-Stejný příkaz zkopíruje launcher tlačítkem **Ověřit SHA-256** v oznámení o nové verzi. Součet potvrdí, že se soubor při stažení nepoškodil a je shodný s vydáním. Certifikát vydavatele nenahrazuje.
+Od verze 0.8.0 stačí v launcheru stisknout **Ověřit SHA-256** a vybrat stažený instalátor. Součet potvrdí, že se soubor při stažení nepoškodil a je shodný s vydáním. Certifikát vydavatele nenahrazuje.
 
 ### macOS
 
@@ -41,7 +41,7 @@ Otevři DMG a přetáhni **Tideland Launcher** do složky **Aplikace**. Aplikace
 Kontrolní součet ověříš v Terminálu:
 
 ```bash
-cd ~/Downloads && curl -fsSL "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.7.0/Tideland.Launcher_0.7.0_universal.dmg.sha256" | shasum -a 256 -c -
+cd ~/Downloads && curl -fsSL "https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v0.8.0/Tideland.Launcher_0.8.0_universal.dmg.sha256" | shasum -a 256 -c -
 ```
 
 ### Git a Node.js
@@ -86,11 +86,12 @@ WebGL2 hry náročné na GPU (kompilace shaderů, Pointer Lock, vysoké FPS pro 
 ## Funkce
 
 - **Stahování s měřenou rychlostí:** procenta, stažený objem, skutečné MB/s za poslední tři sekundy a zbývající čas. Neznámé údaje launcher vynechá, nic neodhaduje naslepo.
+- **Hra už v počítači:** launcher najde rozbalenou hru i archivy `.zip`, které v počítači máš, a rozbalenou spustí přímo z její složky.
 - **HRÁT jen s připravenou hrou:** tlačítko se rozsvítí, jen když vybraná verze opravdu existuje, a vedle něj je napsáno, co se spustí. Když vybraná verze chybí, launcher nespustí jinou. Lokální vývojový build vyžaduje režim pro vývojáře.
 - **Jasný Update Flow & 4fázový progress s ETA:** krok `1/4 → 4/4`, odhad zbývajícího času, automatická aktivace nově stažené větve.
 - **Záložka Úložiště & Integrita:** rozpis místa v MB/GB, volné místo na disku, `manifest.json` (SHA-256), ověření souborů, reinstalace, odinstalace a čištění `git-cache`.
 - **Knihovna verzí & Profily:** pojmenované izolované profily prohlížeče, vlastní port a profil na slot, vlastní názvy, poznámky, vyhledávání, filtry a sledování herního času.
-- **Benchmarky (A/B + historie):** porovnání dvou JSON exportů výkonu, ukládání běhů a SVG trendový graf FPS.
+- **Benchmarky (A/B + historie):** porovnání dvou JSON exportů výkonu, ukládání běhů, graf vývoje FPS a spuštění hry k měření v odděleném profilu.
 - **Integrace do systému:** jediná běžící instance, ikona v oznamovací oblasti nebo řádku nabídek, notifikace, zástupce na plochu, export/import konfigurace a klávesové zkratky (`Ctrl+L`, `F5`, `Ctrl+Enter`; na macOS `⌘L` a `⌘Enter`).
 - **Automatická ochrana portu & `Host` validace:** lokální server běží uvnitř procesu launcheru, při zavření vždy okamžitě uvolní port, přijímá pouze lokální `Host` hlavičku (`127.0.0.1:<port>` / `localhost:<port>`) a míchá ID aktivní verze do `ETag`.
 - **Odolné git a síťové operace:** skryté spouštění příkazů bez interaktivní výzvy (`GIT_TERMINAL_PROMPT=0`), pevné timeouty i lossy UTF-8 čtení logů buildu.
