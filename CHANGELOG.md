@@ -6,6 +6,10 @@
 
 - Vydávací workflow umí podepsat program a instalátory pro Windows (Authenticode) a podpis ověří. Bez certifikátu označí sestavení jako nepodepsané a koncept vydání nevytvoří. Viz [docs/windows-signing.md](docs/windows-signing.md).
 
+### Fixes
+
+- Stahování větví a tagů přes Git už na pomalém internetu neskončí po 60 nebo 120 sekundách. Ukončí se, až když 3 minuty nepřijdou žádná data, a další pokus po něm funguje.
+
 ## v0.8.0
 
 ### Features
