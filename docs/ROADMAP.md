@@ -35,7 +35,7 @@
 
 ## Možná později
 
-- Podpis a notarizace přes Apple Developer ID, podpis instalátorů pro Windows.
+- Podpis a notarizace přes Apple Developer ID, podpis instalátorů pro Windows (workflow je připravené, chybí certifikát, viz [windows-signing.md](windows-signing.md)).
 - Ověření benchmark přepínačů na displejích ProMotion.
 
 ## v0.6.0 — launcher overhaul

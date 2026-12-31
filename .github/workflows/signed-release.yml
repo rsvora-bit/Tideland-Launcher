@@ -41,6 +41,8 @@ jobs:
     needs: validate
     environment: launcher-release
     runs-on: windows-latest
+    outputs:
+      signed: ${{ steps.authenticode.outputs.signed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,28 +56,119 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run tauri build -- --bundles nsis,msi
+      # Dependencies and build scripts run here, so no secret is present in this step.
+      - name: Build the program
+        run: npm run tauri build -- --no-bundle
+      - name: Is every Authenticode setting present
+        id: authenticode
+        shell: pwsh
         env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+          WINDOWS_SIGNING_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+        run: |
+          $missing = 'ES_USERNAME', 'ES_PASSWORD', 'ES_CREDENTIAL_ID', 'ES_TOTP_SECRET', 'WINDOWS_SIGNING_PUBLISHER' |
+            Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) }
+          if ($missing) {
+            "signed=false" >> $env:GITHUB_OUTPUT
+            Write-Host "::warning::UNSIGNED Windows build, missing: $($missing -join ', '). See docs/windows-signing.md."
+            "## Windows build is UNSIGNED`n`nMissing in the environment launcher-release: $($missing -join ', '). No release draft will be created." >> $env:GITHUB_STEP_SUMMARY
+          } else { "signed=true" >> $env:GITHUB_OUTPUT }
+      - uses: actions/setup-java@v4
+        if: steps.authenticode.outputs.signed == 'true'
+        with:
+          distribution: temurin
+          java-version: 11
+      - name: Install the signing tool
+        if: steps.authenticode.outputs.signed == 'true'
+        shell: pwsh
+        env:
+          TOOL_URL: https://github.com/SSLcom/CodeSignTool/releases/download/v1.3.2/CodeSignTool-v1.3.2.zip
+          TOOL_SHA256: f14b1e1ef14bfa1fd00279c363aab0debbf5dcfba0e4bcdce5d22bb771de0e3a
+        run: |
+          $zip = "$env:RUNNER_TEMP/CodeSignTool.zip"; $dir = "$env:RUNNER_TEMP/CodeSignTool"
+          Invoke-WebRequest $env:TOOL_URL -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:TOOL_SHA256) { throw 'CodeSignTool has an unexpected checksum' }
+          Expand-Archive $zip $dir
+          $jar = Get-ChildItem $dir -Recurse -Filter 'code_sign_tool*.jar' | Select-Object -First 1
+          if (-not $jar) { throw 'CodeSignTool has no program inside' }
+          $home_ = $jar.Directory.Parent.FullName
+          "CODE_SIGN_TOOL_PATH=$home_" >> $env:GITHUB_ENV
+          # Tauri signs with this command before it makes the updater signatures.
+          $script = "$env:GITHUB_WORKSPACE/scripts/sign-windows.mjs".Replace('\', '/')
+          @{ bundle = @{ windows = @{ signCommand = @{ cmd = 'node'; args = @($script, '%1') } } } } |
+            ConvertTo-Json -Depth 6 | Set-Content src-tauri/tauri.signing.conf.json
+      - name: Bundle, sign and make the updater signatures
+        if: steps.authenticode.outputs.signed == 'true'
+        run: npm run tauri bundle -- --bundles nsis,msi --config src-tauri/tauri.signing.conf.json
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # Without a certificate there is a package to try, never one the updater would accept.
+      - name: Bundle without signatures
+        if: steps.authenticode.outputs.signed != 'true'
+        run: npm run tauri bundle -- --bundles nsis,msi --config src-tauri/tauri.no-updater.conf.json
+      - name: Verify the installers and what they install
+        if: steps.authenticode.outputs.signed == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+        run: |
+          $nsis = (Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1).FullName
+          $msi = (Get-ChildItem src-tauri/target/release/bundle/msi/*.msi | Select-Object -First 1).FullName
+          # The program in target/release is put back unsigned after bundling, so only the installed copies say anything.
+          $fromMsi = "$env:RUNNER_TEMP\from-msi"; $fromNsis = "$env:RUNNER_TEMP\from-nsis"
+          $unpack = Start-Process msiexec -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$fromMsi`"" -Wait -PassThru
+          if ($unpack.ExitCode) { throw "The MSI could not be unpacked ($($unpack.ExitCode))" }
+          $install = Start-Process $nsis -ArgumentList "/S /D=$fromNsis" -Wait -PassThru
+          if ($install.ExitCode) { throw "The installer failed ($($install.ExitCode))" }
+          $programs = @(Get-ChildItem $fromMsi -Recurse -Filter tideland-launcher.exe) + @(Get-ChildItem $fromNsis -Recurse -Filter tideland-launcher.exe) + @(Get-ChildItem $fromNsis -Recurse -Filter uninstall.exe)
+          if ($programs.Count -ne 3) { throw "Expected the program from both installers and the uninstaller, found $($programs.Count) files" }
+          ./scripts/verify-authenticode.ps1 -Publisher $env:WINDOWS_SIGNING_PUBLISHER -Path (@($nsis, $msi) + $programs.FullName)
+          if ($LASTEXITCODE) { exit 1 }
       - name: Normalize GitHub release asset names
         shell: pwsh
         env:
           TAG: ${{ inputs.tag }}
+          SIGNED: ${{ steps.authenticode.outputs.signed }}
         run: |
           $version = $env:TAG.Substring(1)
           New-Item -ItemType Directory release-assets | Out-Null
           $nsis = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          Move-Item $nsis.FullName "release-assets/Tideland.Launcher_${version}_x64-setup.exe"
-          Move-Item "$($nsis.FullName).sig" "release-assets/Tideland.Launcher_${version}_x64-setup.exe.sig"
           $msi = Get-ChildItem src-tauri/target/release/bundle/msi/*.msi | Select-Object -First 1
-          Copy-Item $msi.FullName "release-assets/$($msi.Name.Replace(' ', '.'))"
-          Copy-Item "$($msi.FullName).sig" "release-assets/$($msi.Name.Replace(' ', '.')).sig"
+          $msiName = $msi.Name.Replace(' ', '.')
+          if ($env:SIGNED -ne 'true') {
+            Copy-Item $nsis.FullName "release-assets/UNSIGNED_Tideland.Launcher_${version}_x64-setup.exe"
+            Copy-Item $msi.FullName "release-assets/UNSIGNED_$msiName"
+            exit 0
+          }
+          Copy-Item $nsis.FullName "release-assets/Tideland.Launcher_${version}_x64-setup.exe"
+          Copy-Item "$($nsis.FullName).sig" "release-assets/Tideland.Launcher_${version}_x64-setup.exe.sig"
+          Copy-Item $msi.FullName "release-assets/$msiName"
+          Copy-Item "$($msi.FullName).sig" "release-assets/$msiName.sig"
       - uses: actions/upload-artifact@v4
         with:
-          name: signed-windows
+          name: ${{ steps.authenticode.outputs.signed == 'true' && 'signed-windows' || 'UNSIGNED-windows' }}
           path: release-assets/*
           if-no-files-found: error
+
+  # Nothing goes on to a release unless Windows was signed and the signatures were verified.
+  windows-signature:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Refuse an unsigned release
+        env:
+          SIGNED: ${{ needs.windows.outputs.signed }}
+        run: |
+          [ "$SIGNED" = true ] || { echo "::error::The Windows build is not signed, so no release draft is created. Set up signing as described in docs/windows-signing.md."; exit 1; }
 
   macos:
     needs: validate
@@ -120,7 +213,7 @@ jobs:
           if-no-files-found: error
 
   draft:
-    needs: [windows, macos]
+    needs: [windows, windows-signature, macos]
     environment: launcher-release
     runs-on: ubuntu-latest
     steps:

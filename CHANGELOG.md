@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Infrastructure
+
+- Vydávací workflow umí podepsat program a instalátory pro Windows (Authenticode) a podpis ověří. Bez certifikátu označí sestavení jako nepodepsané a koncept vydání nevytvoří. Viz [docs/windows-signing.md](docs/windows-signing.md).
+
 ## v0.8.0
 
 ### Features

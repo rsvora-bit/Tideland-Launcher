@@ -1,4 +1,4 @@
-name: Windows build
+name: Windows build (unsigned)
 
 on:
   workflow_dispatch:
@@ -35,10 +35,15 @@ jobs:
           RUSTFLAGS: -D warnings
       - name: Build Windows installers
         run: npm run tauri build -- --bundles nsis,msi --config src-tauri/tauri.no-updater.conf.json
+      - name: Mark the installers as unsigned
+        shell: pwsh
+        run: |
+          Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe, src-tauri/target/release/bundle/msi/*.msi | Rename-Item -NewName { "UNSIGNED_$($_.Name)" }
+          "Test build, **not signed**. Do not publish it as a release." >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         with:
-          name: tideland-launcher-windows-x64
+          name: UNSIGNED-tideland-launcher-windows-x64
           path: |
-            src-tauri/target/release/bundle/nsis/*-setup.exe
-            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/UNSIGNED_*-setup.exe
+            src-tauri/target/release/bundle/msi/UNSIGNED_*.msi
           if-no-files-found: error

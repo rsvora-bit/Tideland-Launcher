@@ -4,7 +4,7 @@ Tauri 2 updater artifacts use the minisign key configured in `src-tauri/tauri.co
 
 ## GitHub environment
 
-The `launcher-release` environment requires review by the repository owner before a job can access its secrets. Restrict its deployment refs to `v*` tags. It contains `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Only the signed draft-release workflow uses this environment. Manual development package workflows disable updater artifact creation and receive no signing secrets. PR checks do not receive either secret.
+The `launcher-release` environment requires review by the repository owner before a job can access its secrets. Restrict its deployment refs to `v*` tags. It contains `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and the Authenticode settings of [windows-signing.md](windows-signing.md) once there is a certificate. Only the signed draft-release workflow uses this environment. Manual development package workflows disable updater artifact creation and receive no signing secrets. PR checks do not receive either secret.
 
 The key pair is backed up outside the repository at `%USERPROFILE%\.tauri\Tideland-Launcher\`. The private key is passphrase protected and the passphrase backup is encrypted with Windows DPAPI for the current Windows user. Keep an additional encrypted/offline backup before rotating or replacing the key. Losing the private key prevents signing updates accepted by installations that trust the committed public key.
 
@@ -26,7 +26,7 @@ The published v0.5.2 predates this updater and must be upgraded manually. Develo
 
 ## Unsigned by the systems
 
-The minisign signature protects updates inside the launcher. It is not a Windows Authenticode certificate or an Apple notarization. SmartScreen and Gatekeeper therefore warn at the first start, and an antivirus such as Avast may hold back the new file. Do not tell users to turn protection off. They compare the SHA-256 checksum (button **Ověřit SHA-256** or the commands in the README) and can report a false positive to the antivirus vendor.
+The minisign signature protects updates inside the launcher. Windows Authenticode signing is prepared but has no certificate yet; until it does, the release workflow marks the Windows build as unsigned and creates no draft. See [windows-signing.md](windows-signing.md). The minisign signature is not a Windows Authenticode certificate or an Apple notarization. SmartScreen and Gatekeeper therefore warn at the first start, and an antivirus such as Avast may hold back the new file. Do not tell users to turn protection off. They compare the SHA-256 checksum (button **Ověřit SHA-256** or the commands in the README) and can report a false positive to the antivirus vendor.
 
 ## Local checks
 
