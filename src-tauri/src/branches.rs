@@ -14,7 +14,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -35,8 +35,10 @@ const CI_CACHE_TTL: Duration = Duration::from_secs(300);
 const LAUNCHER_UPDATE_TTL: Duration = Duration::from_secs(600);
 const MAX_CHANGELOG_SNAPSHOT_BYTES: usize = 256 * 1024;
 const GIT_LS_REMOTE_TIMEOUT: Duration = Duration::from_secs(15);
-const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
-const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(120);
+/// A transfer may take as long as it needs. It ends when nothing has arrived for this long.
+const GIT_STALL_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 180 });
+/// Git itself gives up a connection that has been silent for this many seconds.
+const GIT_SILENT_CONNECTION_SECS: &str = "60";
 const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 static SHARED_HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -309,10 +311,35 @@ struct GitRawOutput {
     stderr: Vec<u8>,
 }
 
-fn read_all_pipe(mut pipe: impl Read) -> Vec<u8> {
-    let mut buf = Vec::new();
-    let _ = pipe.read_to_end(&mut buf);
-    buf
+/// When a running command ends without its own doing.
+#[derive(Clone, Copy)]
+enum GitLimit<'a> {
+    /// This long after the start.
+    Total(Duration),
+    /// This long after its last sign of life: output, or growth of the packs in this folder.
+    Stalled(Duration, Option<&'a Path>),
+}
+
+/// Bytes in the packs of a repository. Files of a partial clone arrive without any output, but their pack grows.
+/// Each file is asked by its path: the listing of a folder on Windows keeps the old size of a file still being written.
+fn pack_bytes(git_dir: &Path) -> u64 {
+    fs::read_dir(git_dir.join("objects").join("pack"))
+        .map(|entries| entries.flatten().filter_map(|entry| fs::metadata(entry.path()).ok()).map(|meta| meta.len()).sum())
+        .unwrap_or(0)
+}
+
+fn read_all_pipe(mut pipe: impl Read, heard: &AtomicU64) -> Vec<u8> {
+    let mut result = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n @ 1..) = pipe.read(&mut buf) {
+        heard.fetch_add(n as u64, Ordering::Relaxed);
+        result.extend_from_slice(&buf[..n]);
+    }
+    result
+}
+
+fn stalled_message(context_msg: &str) -> String {
+    format!("{context_msg} Stahování se zastavilo a nepřicházejí žádná data. Zkontrolujte připojení a zkuste to znovu.")
 }
 
 fn run_command_with_timeout(
@@ -321,11 +348,11 @@ fn run_command_with_timeout(
     error_code: &'static str,
     context_msg: &str,
 ) -> Result<GitRawOutput, AppError> {
-    run_command_with_progress(cmd, timeout, error_code, context_msg, None)
+    run_command_with_progress(cmd, GitLimit::Total(timeout), error_code, context_msg, None)
 }
 
 // Git writes progress to stderr using carriage returns when --progress is set.
-fn read_progress_pipe(mut pipe: impl Read, progress: Option<Arc<dyn Fn(&str) + Send + Sync>>) -> Vec<u8> {
+fn read_progress_pipe(mut pipe: impl Read, progress: Option<Arc<dyn Fn(&str) + Send + Sync>>, heard: &AtomicU64) -> Vec<u8> {
     let mut result = Vec::new();
     let mut line = Vec::new();
     let mut buf = [0u8; 4096];
@@ -334,6 +361,7 @@ fn read_progress_pipe(mut pipe: impl Read, progress: Option<Arc<dyn Fn(&str) + S
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        heard.fetch_add(n as u64, Ordering::Relaxed);
         result.extend_from_slice(&buf[..n]);
         for &b in &buf[..n] {
             if b == b'\r' || b == b'\n' {
@@ -354,7 +382,7 @@ fn read_progress_pipe(mut pipe: impl Read, progress: Option<Arc<dyn Fn(&str) + S
 
 fn run_command_with_progress(
     mut cmd: Command,
-    timeout: Duration,
+    limit: GitLimit,
     error_code: &'static str,
     context_msg: &str,
     progress: Option<Arc<dyn Fn(&str) + Send + Sync>>,
@@ -376,28 +404,46 @@ fn run_command_with_progress(
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let stdout_handle = std::thread::spawn(move || stdout_pipe.map(read_all_pipe).unwrap_or_default());
-    let stderr_handle = std::thread::spawn(move || stderr_pipe.map(|pipe| read_progress_pipe(pipe, progress)).unwrap_or_default());
+    let heard = Arc::new(AtomicU64::new(0));
+    let (heard_out, heard_err) = (heard.clone(), heard.clone());
+    let stdout_handle = std::thread::spawn(move || stdout_pipe.map(|pipe| read_all_pipe(pipe, &heard_out)).unwrap_or_default());
+    let stderr_handle = std::thread::spawn(move || stderr_pipe.map(|pipe| read_progress_pipe(pipe, progress, &heard_err)).unwrap_or_default());
 
     let start = Instant::now();
+    let mut alive = (start, 0, 0);
+    let mut looked = start;
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
-                if start.elapsed() >= timeout {
+                let (over, message, technical) = match limit {
+                    GitLimit::Total(timeout) => (
+                        start.elapsed() >= timeout,
+                        format!("{context_msg} Operace překročila časový limit ({} s).", timeout.as_secs()),
+                        format!("git command timed out after {}s", timeout.as_secs()),
+                    ),
+                    GitLimit::Stalled(quiet, git_dir) => {
+                        // The folder is read twice a second at most.
+                        let packs = if looked.elapsed() >= Duration::from_millis(500) {
+                            looked = Instant::now();
+                            git_dir.map_or(0, pack_bytes)
+                        } else {
+                            alive.2
+                        };
+                        let output = heard.load(Ordering::Relaxed);
+                        if (output, packs) != (alive.1, alive.2) {
+                            alive = (Instant::now(), output, packs);
+                        }
+                        (alive.0.elapsed() >= quiet, stalled_message(context_msg), format!("git showed no progress for {}s", quiet.as_secs()))
+                    }
+                };
+                if over {
                     let _ = platform::kill_process_tree(pid);
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
-                    return Err(AppError::new(
-                        "TIMEOUT",
-                        format!(
-                            "{context_msg} Operace překročila časový limit ({} s).",
-                            timeout.as_secs()
-                        ),
-                        format!("git command timed out after {}s", timeout.as_secs()),
-                    ));
+                    return Err(AppError::new("TIMEOUT", message, technical));
                 }
                 std::thread::sleep(Duration::from_millis(40));
             }
@@ -463,35 +509,31 @@ fn run_git_checked(
     args: &[&str],
     context_msg: &str,
 ) -> Result<String, AppError> {
-    run_git_checked_with_timeout(repo_dir, args, context_msg, GIT_LOCAL_TIMEOUT)
-}
-
-fn run_git_checked_with_timeout(
-    repo_dir: Option<&Path>,
-    args: &[&str],
-    context_msg: &str,
-    timeout: Duration,
-) -> Result<String, AppError> {
-    run_git_checked_with_progress(repo_dir, args, context_msg, timeout, None)
+    run_git_checked_with_progress(repo_dir, args, context_msg, GitLimit::Total(GIT_LOCAL_TIMEOUT), None)
 }
 
 fn run_git_checked_with_progress(
     repo_dir: Option<&Path>,
     args: &[&str],
     context_msg: &str,
-    timeout: Duration,
+    limit: GitLimit,
     progress: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 ) -> Result<String, AppError> {
     let mut cmd = Command::new("git");
+    // Below one byte a second a connection is dead, however slow the line is.
+    cmd.env("GIT_HTTP_LOW_SPEED_LIMIT", "1").env("GIT_HTTP_LOW_SPEED_TIME", GIT_SILENT_CONNECTION_SECS);
     if let Some(dir) = repo_dir {
         cmd.arg("-C").arg(dir);
     }
     cmd.args(args);
 
-    let output = run_command_with_progress(cmd, timeout, "GIT_ERROR", context_msg, progress)?;
+    let output = run_command_with_progress(cmd, limit, "GIT_ERROR", context_msg, progress)?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.contains("Operation too slow") {
+            return Err(AppError::new("TIMEOUT", stalled_message(context_msg), stderr));
+        }
         return Err(AppError::new(
             "GIT_ERROR",
             context_msg,
@@ -522,7 +564,7 @@ fn ensure_internal_repo_fetched_with_progress(app_data_dir: &Path, progress: Opt
             let _ = fs::remove_dir_all(&repo_dir);
         }
         let repo_str = repo_dir.to_string_lossy().to_string();
-        run_git_checked_with_progress(
+        let cloned = run_git_checked_with_progress(
             None,
             &[
                 "clone",
@@ -534,20 +576,69 @@ fn ensure_internal_repo_fetched_with_progress(app_data_dir: &Path, progress: Opt
                 &repo_str,
             ],
             "Nepodařilo se vytvořit interní git cache pro Tideland.",
-            GIT_CLONE_TIMEOUT,
+            GitLimit::Stalled(GIT_STALL_TIMEOUT, Some(&repo_dir.join(".git"))),
             progress.clone(),
-        )?;
+        );
+        if let Err(err) = cloned {
+            // Half a clone must not pass for a whole one the next time.
+            let _ = fs::remove_dir_all(&repo_dir);
+            return Err(err);
+        }
     }
 
     run_git_checked_with_progress(
         Some(&repo_dir),
         &["fetch", "--progress", "--prune", "origin"],
         "Nepodařilo se stáhnout aktualizace větví z GitHubu.",
-        GIT_FETCH_TIMEOUT,
+        GitLimit::Stalled(GIT_STALL_TIMEOUT, Some(&repo_dir.join(".git"))),
         progress,
     )?;
 
     Ok(repo_dir)
+}
+
+/// Puts the files of a commit into the folder where it is built. The clone holds no files,
+/// so this is where most of the download happens.
+fn prepare_worktree(app_data_dir: &Path, repo_dir: &Path, sha: &str) -> Result<PathBuf, AppError> {
+    let worktree_dir = git_cache_worktree_dir(app_data_dir);
+    let git_dir = repo_dir.join(".git");
+    let limit = GitLimit::Stalled(GIT_STALL_TIMEOUT, Some(&git_dir));
+    let _ = run_git_checked(Some(repo_dir), &["worktree", "prune"], "Čištění starých worktree záznamů");
+    if !worktree_dir.join(".git").exists() {
+        if worktree_dir.exists() {
+            let _ = fs::remove_dir_all(&worktree_dir);
+        }
+        let wt_str = worktree_dir.to_string_lossy().to_string();
+        run_git_checked(
+            Some(repo_dir),
+            &["worktree", "add", "--no-checkout", "--detach", "--", &wt_str, sha],
+            "Nepodařilo se připravit pracovní strom git-cache\\build-worktree.",
+        )?;
+    }
+    let checked_out = run_git_checked_with_progress(
+        Some(&worktree_dir),
+        &["checkout", "--progress", "--detach", "--force", sha, "--"],
+        "Nepodařilo se stáhnout soubory vybrané verze.",
+        limit,
+        None,
+    );
+    if let Err(err) = checked_out {
+        // Git that was ended leaves its lock behind, and the next attempt would fail on it.
+        if err.code == "TIMEOUT" {
+            if let Ok(lock) = run_git_checked(Some(&worktree_dir), &["rev-parse", "--git-path", "index.lock"], "Zámek pracovního stromu") {
+                let _ = fs::remove_file(worktree_dir.join(lock));
+            }
+        }
+        return Err(err);
+    }
+    run_git_checked_with_progress(
+        Some(&worktree_dir),
+        &["clean", "-fdx", "-e", "node_modules", "-e", ".launcher-lock.sha256"],
+        "Nepodařilo se vyčistit pracovní strom před buildem.",
+        limit,
+        None,
+    )?;
+    Ok(worktree_dir)
 }
 
 fn compute_sha256_file(path: &Path) -> Result<String, AppError> {
@@ -1405,11 +1496,12 @@ pub async fn start_tag_snapshot_build(
             let (worktree_dir, sha, commit_msg, commit_date, needs_npm_ci, lock_sha) =
                 tokio::task::spawn_blocking(move || {
                     let repo_dir = ensure_internal_repo_fetched(&app_dir_owned)?;
-                    run_git_checked_with_timeout(
+                    run_git_checked_with_progress(
                         Some(&repo_dir),
-                        &["fetch", "--tags", "origin"],
+                        &["fetch", "--progress", "--tags", "origin"],
                         "Nepodařilo se stáhnout release tagy z GitHubu.",
-                        GIT_FETCH_TIMEOUT,
+                        GitLimit::Stalled(GIT_STALL_TIMEOUT, Some(&repo_dir.join(".git"))),
+                        None,
                     )?;
                     let tag_ref = format!("refs/tags/{tag_owned}^{{commit}}");
                     let sha = run_git_checked(
@@ -1430,38 +1522,7 @@ pub async fn start_tag_snapshot_build(
                     .ok()
                     .filter(|s| !s.is_empty());
 
-                    let worktree_dir = git_cache_worktree_dir(&app_dir_owned);
-                    let _ = run_git_checked(
-                        Some(&repo_dir),
-                        &["worktree", "prune"],
-                        "Čištění starých worktree záznamů",
-                    );
-
-                    if !worktree_dir.join(".git").exists() {
-                        if worktree_dir.exists() {
-                            let _ = fs::remove_dir_all(&worktree_dir);
-                        }
-                        let wt_str = worktree_dir.to_string_lossy().to_string();
-                        run_git_checked_with_timeout(
-                            Some(&repo_dir),
-                            &["worktree", "add", "--detach", "--", &wt_str, &sha],
-                            "Nepodařilo se připravit pracovní strom git-cache\\build-worktree.",
-                            GIT_CLONE_TIMEOUT,
-                        )?;
-                    } else {
-                        run_git_checked_with_timeout(
-                            Some(&worktree_dir),
-                            &["checkout", "--detach", "--force", &sha, "--"],
-                            "Nepodařilo se přepnout pracovní strom na tag.",
-                            GIT_FETCH_TIMEOUT,
-                        )?;
-                        run_git_checked_with_timeout(
-                            Some(&worktree_dir),
-                            &["clean", "-fdx", "-e", "node_modules", "-e", ".launcher-lock.sha256"],
-                            "Nepodařilo se vyčistit pracovní strom před buildem.",
-                            GIT_FETCH_TIMEOUT,
-                        )?;
-                    }
+                    let worktree_dir = prepare_worktree(&app_dir_owned, &repo_dir, &sha)?;
 
                     let lock_path = worktree_dir.join("package-lock.json");
                     let lock_sha = if lock_path.is_file() {
@@ -1691,38 +1752,7 @@ async fn execute_branch_build_pipeline(
             .ok()
             .filter(|s| !s.is_empty());
 
-            let worktree_dir = git_cache_worktree_dir(&app_dir_owned);
-            let _ = run_git_checked(
-                Some(&repo_dir),
-                &["worktree", "prune"],
-                "Čištění starých worktree záznamů",
-            );
-
-            if !worktree_dir.join(".git").exists() {
-                if worktree_dir.exists() {
-                    let _ = fs::remove_dir_all(&worktree_dir);
-                }
-                let wt_str = worktree_dir.to_string_lossy().to_string();
-                run_git_checked_with_timeout(
-                    Some(&repo_dir),
-                    &["worktree", "add", "--detach", "--", &wt_str, &sha],
-                    "Nepodařilo se připravit pracovní strom git-cache\\build-worktree.",
-                    GIT_CLONE_TIMEOUT,
-                )?;
-            } else {
-                run_git_checked_with_timeout(
-                    Some(&worktree_dir),
-                    &["checkout", "--detach", "--force", &sha, "--"],
-                    "Nepodařilo se přepnout interní pracovní strom na cílový commit.",
-                    GIT_FETCH_TIMEOUT,
-                )?;
-                run_git_checked_with_timeout(
-                    Some(&worktree_dir),
-                    &["clean", "-fdx", "-e", "node_modules", "-e", ".launcher-lock.sha256"],
-                    "Nepodařilo se vyčistit interní pracovní strom před buildem.",
-                    GIT_FETCH_TIMEOUT,
-                )?;
-            }
+            let worktree_dir = prepare_worktree(&app_dir_owned, &repo_dir, &sha)?;
 
             let pkg_version = read_package_version_clean(&worktree_dir.join("package.json"));
             let lock_path = worktree_dir.join("package-lock.json");
@@ -2093,6 +2123,42 @@ bbbbbbbb11111111222222223333333344444444\trefs/heads/dev/v0.20.0-world
         let snap = read_bounded_changelog_snapshot(dir.path()).expect("snapshot");
         assert!(!snap.contains('\u{FFFD}'));
         assert!(snap.len() <= MAX_CHANGELOG_SNAPSHOT_BYTES);
+    }
+
+    /// Runs a shell line the way Git runs its own helpers.
+    fn git_shell(line: &str, limit: GitLimit) -> Result<String, AppError> {
+        let alias = format!("alias.probe=!{line}");
+        run_git_checked_with_progress(None, &["-c", &alias, "probe"], "Zkouška.", limit, None)
+    }
+
+
+    #[test]
+    fn a_slow_transfer_goes_on_and_a_silent_one_ends() {
+        let quiet = Duration::from_secs(2);
+        let slow = git_shell("for i in 1 2 3 4 5 6 7; do echo . >&2; sleep 0.5; done; echo done", GitLimit::Stalled(quiet, None));
+        assert_eq!(slow.expect("longer than the limit, never silent"), "done");
+
+        let start = Instant::now();
+        let silent = git_shell("sleep 30", GitLimit::Stalled(quiet, None)).expect_err("silent");
+        assert_eq!(silent.code, "TIMEOUT");
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn a_growing_pack_counts_as_progress() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let packs = dir.path().join("objects").join("pack");
+        fs::create_dir_all(&packs).expect("mkdir");
+        let mut pack = fs::File::create(packs.join("tmp_pack_1")).expect("pack");
+        let writer = std::thread::spawn(move || {
+            for _ in 0..12 {
+                std::io::Write::write_all(&mut pack, &[0; 512]).expect("write");
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let silent = git_shell("sleep 3.4; echo done", GitLimit::Stalled(Duration::from_secs(2), Some(dir.path())));
+        assert_eq!(silent.expect("the pack grew"), "done");
+        writer.join().expect("writer");
     }
 
     #[test]
