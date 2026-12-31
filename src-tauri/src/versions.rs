@@ -193,6 +193,8 @@ struct VersionMetadataFile {
     #[serde(default)]
     pub last_played_at: Option<String>,
     #[serde(default)]
+    pub last_played_commit: Option<String>,
+    #[serde(default)]
     pub play_count: u64,
     #[serde(default)]
     pub playtime_seconds: u64,
@@ -448,7 +450,7 @@ struct ApiGithubAsset {
     digest: Option<String>,
 }
 
-fn parse_sha256_digest(raw: Option<&str>) -> Option<String> {
+pub fn parse_sha256_digest(raw: Option<&str>) -> Option<String> {
     let s = raw?.trim();
     let hex = s.strip_prefix("sha256:").unwrap_or(s).trim();
     if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -767,6 +769,41 @@ pub fn import_zip_build(
     extract_result
 }
 
+/// Copies an unpacked build into the library. The original stays where it is.
+pub fn import_game_folder(dir: &Path, versions_root: &Path, name: String) -> Result<InstalledVersion, AppError> {
+    let size = compute_dir_size(dir)?;
+    if size > MAX_ZIP_TOTAL_BYTES {
+        return Err(AppError::invalid_input(
+            "Složka se hrou překračuje povolený limit 1 GB.",
+            format!("size={size}"),
+        ));
+    }
+    fs::create_dir_all(versions_root)
+        .map_err(|err| AppError::io("Nepodařilo se vytvořit složku verzí.", err))?;
+    check_free_disk_space(versions_root, size.saturating_add(256 * 1024 * 1024))?;
+    install_dist_dir_as_version(
+        dir,
+        versions_root,
+        &name,
+        VersionInstallOptions {
+            display_name: Some(name.clone()),
+            version_label: None,
+            source: VersionSource::Zip,
+            release_tag: None,
+            asset_name: None,
+            branch: None,
+            commit_sha: None,
+            commit_message: None,
+            commit_date: None,
+            pinned: false,
+            release_notes: None,
+            changelog_snapshot: None,
+            sha256: None,
+            checksum_status: None,
+        },
+    )
+}
+
 pub fn install_dist_dir_as_version(
     source_dist: &Path,
     versions_root: &Path,
@@ -856,6 +893,7 @@ fn finalize_version_from_dir(
         custom_label: None,
         note: None,
         last_played_at: None,
+        last_played_commit: None,
         play_count: 0,
         playtime_seconds: 0,
         checksum_status: opts
@@ -898,7 +936,7 @@ fn finalize_version_from_dir(
     })
 }
 
-fn sha256_file_hex(path: &Path) -> Result<String, AppError> {
+pub fn sha256_file_hex(path: &Path) -> Result<String, AppError> {
     let mut file = fs::File::open(path)
         .map_err(|err| AppError::io("Nepodařilo se otevřít soubor pro výpočet SHA-256.", err))?;
     let mut hasher = Sha256::new();
@@ -1451,8 +1489,33 @@ pub fn record_version_play_start(versions_root: &Path, id: &str) -> Result<(), A
             AppError::invalid_input("Poškozený soubor meta.json verze.", err.to_string())
         })?;
     meta.last_played_at = Some(Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+    meta.last_played_commit = meta.commit_sha.clone();
     meta.play_count = meta.play_count.saturating_add(1);
     write_version_meta_atomic(&version_dir, &meta)
+}
+
+/// The commit of this branch that was played last, in whichever slot.
+pub fn last_played_commit(versions_root: &Path, branch: &str) -> Option<String> {
+    let mut last: Option<(String, String)> = None;
+    for dir in fs::read_dir(versions_root).ok()?.flatten().map(|e| e.path()) {
+        let Some(meta) = fs::read_to_string(dir.join("meta.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<VersionMetadataFile>(raw.trim_start_matches('\u{FEFF}')).ok())
+        else {
+            continue;
+        };
+        let Some(played) = meta.last_played_at.filter(|_| meta.branch.as_deref() == Some(branch)) else {
+            continue;
+        };
+        // Slots played before v0.8.0 have no note of the commit. It is known when they were not replaced since.
+        let commit = meta.last_played_commit.or(if played >= meta.installed_at { meta.commit_sha } else { None });
+        if let Some(commit) = commit {
+            if last.as_ref().is_none_or(|(at, _)| *at < played) {
+                last = Some((played, commit));
+            }
+        }
+    }
+    last.map(|(_, commit)| commit)
 }
 
 pub fn record_version_playtime(
@@ -2020,6 +2083,58 @@ pub async fn fetch_github_releases(
     Ok(result)
 }
 
+/// Follows redirects only inside GitHub.
+pub fn github_download_client() -> Result<reqwest::Client, AppError> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > 5 {
+            return attempt.error("Příliš mnoho přesměrování při stahování z GitHubu.");
+        }
+        let url = attempt.url();
+        let host = url.host_str().unwrap_or("");
+        if url.scheme() == "https" && is_allowed_github_redirect_host(host) {
+            attempt.follow()
+        } else {
+            attempt.error("Přesměrování směřuje mimo povolené domény GitHubu.")
+        }
+    });
+
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(policy)
+        .user_agent(LAUNCHER_USER_AGENT)
+        .build()
+        .map_err(|err| AppError::network("Nepodařilo se vytvořit HTTP klienta pro stahování.", err.to_string()))
+}
+
+/// What an interrupted download left behind, with its checksum so far.
+fn hash_partial(path: &Path) -> (Sha256, u64) {
+    let mut hasher = Sha256::new();
+    let mut have = 0;
+    let mut buf = vec![0u8; 1024 * 1024];
+    let Ok(mut file) = fs::File::open(path) else { return (hasher, 0) };
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return (hasher, have),
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                have += n as u64;
+            }
+            Err(_) => return (Sha256::new(), 0),
+        }
+    }
+}
+
+/// At most one unfinished download stays on the disk; it can have hundreds of megabytes.
+fn remove_other_partials(versions_root: &Path, keep: Option<&Path>) {
+    let Ok(entries) = fs::read_dir(versions_root) else { return };
+    for path in entries.flatten().map(|e| e.path()) {
+        let is_partial = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(".partial-") && n.ends_with(".zip"));
+        if is_partial && keep != Some(path.as_path()) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 pub async fn download_github_release_asset(
     app: &AppHandle,
     versions_root: &Path,
@@ -2037,32 +2152,41 @@ pub async fn download_github_release_asset(
     fs::create_dir_all(versions_root)
         .map_err(|err| AppError::io("Nepodařilo se připravit složku pro stažení buildu.", err))?;
 
-    let policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() > 5 {
-            return attempt.error("Příliš mnoho přesměrování při stahování z GitHubu.");
-        }
-        let url = attempt.url();
-        let host = url.host_str().unwrap_or("");
-        if url.scheme() == "https" && is_allowed_github_redirect_host(host) {
-            attempt.follow()
-        } else {
-            attempt.error("Přesměrování směřuje mimo povolené domény GitHubu.")
-        }
-    });
+    let client = github_download_client()?;
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .redirect(policy)
-        .user_agent(LAUNCHER_USER_AGENT)
-        .build()
-        .map_err(|err| AppError::network("Nepodařilo se vytvořit HTTP klienta pro stahování.", err.to_string()))?;
-
-    let resp = client.get(validated_url).send().await.map_err(|err| {
+    // Only a file with a known checksum may be continued; the checksum proves the parts fit together.
+    let digest = expected_sha256.and_then(|s| parse_sha256_digest(Some(s)));
+    let partial = digest.as_ref().map(|d| versions_root.join(format!(".partial-{d}.zip")));
+    remove_other_partials(versions_root, partial.as_deref());
+    let (mut hasher, mut have) = match partial.clone() {
+        Some(path) => tokio::task::spawn_blocking(move || hash_partial(&path))
+            .await
+            .unwrap_or_else(|_| (Sha256::new(), 0)),
+        None => (Sha256::new(), 0),
+    };
+    if expected_size_bytes.is_some_and(|size| have >= size) {
+        (hasher, have) = (Sha256::new(), 0);
+    }
+    let mut request = client.get(validated_url);
+    if have > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
+    }
+    let resp = request.send().await.map_err(|err| {
         AppError::network(
             "Nepodařilo se stáhnout build z GitHub Releases.",
             err.to_string(),
         )
     })?;
+    let continues = have > 0
+        && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
+        && resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|range| range.starts_with(&format!("bytes {have}-")));
+    if !continues {
+        (hasher, have) = (Sha256::new(), 0);
+    }
 
     if !resp.status().is_success() {
         return Err(AppError::network(
@@ -2071,7 +2195,7 @@ pub async fn download_github_release_asset(
         ));
     }
 
-    let total_bytes = resp.content_length();
+    let total_bytes = resp.content_length().map(|rest| rest + have);
     if let Some(raw_expected) = expected_sha256 {
         if parse_sha256_digest(Some(raw_expected)).is_none() {
             return Err(AppError::invalid_input(
@@ -2081,26 +2205,32 @@ pub async fn download_github_release_asset(
         }
     }
 
-    let tmp_zip = versions_root.join(format!(".tmp-dl-{}.zip", next_unique_tag()));
-    let _ = tokio::fs::remove_file(&tmp_zip).await;
+    let tmp_zip = partial
+        .clone()
+        .unwrap_or_else(|| versions_root.join(format!(".tmp-dl-{}.zip", next_unique_tag())));
+    if !continues {
+        let _ = tokio::fs::remove_file(&tmp_zip).await;
+    }
 
     let download_res: Result<(u64, String), AppError> = async {
-        let mut out = tokio::fs::File::create(&tmp_zip)
+        let mut out = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&tmp_zip)
             .await
             .map_err(|err| AppError::io("Nepodařilo se vytvořit dočasný soubor pro stažení.", err))?;
-        let mut downloaded: u64 = 0;
-        let mut hasher = Sha256::new();
+        let mut downloaded: u64 = have;
         let mut stream = resp.bytes_stream();
         let mut last_emit = Instant::now() - Duration::from_millis(200);
-    let mut last_downloaded: u64 = 0;
-    let mut ema_speed: Option<f64> = None;
+        let mut last_downloaded: u64 = have;
+        let mut ema_speed: Option<f64> = None;
         let mut last_percent: Option<u8> = None;
 
         loop {
             let next_chunk = next_chunk_with_idle_timeout(&mut stream, Duration::from_secs(90)).await?;
             let Some(chunk_res) = next_chunk else { break; };
             let chunk = chunk_res.map_err(|err| {
-                AppError::network("Přerušeno stahování archivu z GitHubu.", err.to_string())
+                AppError::network("Stahování z GitHubu se přerušilo.", err.to_string())
             })?;
             downloaded = downloaded.saturating_add(chunk.len() as u64);
             if downloaded > MAX_ZIP_TOTAL_BYTES {
@@ -2176,7 +2306,10 @@ pub async fn download_github_release_asset(
     let (downloaded_bytes, actual_sha256) = match download_res {
         Ok(pair) => pair,
         Err(err) => {
-            let _ = tokio::fs::remove_file(&tmp_zip).await;
+            // A lost connection keeps what has arrived; the next attempt continues from there.
+            if partial.is_none() || err.code != "NETWORK_ERROR" {
+                let _ = tokio::fs::remove_file(&tmp_zip).await;
+            }
             return Err(err);
         }
     };
@@ -3412,6 +3545,49 @@ mod tests {
             Some("aabbccdd00112233445566778899aabbccddeeff00112233445566778899aabb")
         );
         assert!(parse_sha256_digest(Some("sha256:short")).is_none());
+    }
+
+    #[test]
+    fn last_played_commit_survives_an_update_and_stays_with_its_branch() {
+        let dir = tempdir().expect("tempdir");
+        let dist = dir.path().join("src");
+        fs::create_dir_all(&dist).expect("dist");
+        fs::write(dist.join("index.html"), "one").expect("page");
+        let root = dir.path().join("versions");
+        let built = import_game_folder(&dist, &root, "Main".to_string()).expect("import");
+        assert!(dist.join("index.html").is_file(), "the original stays");
+        let path = root.join(&built.id).join("meta.json");
+        let edit = |change: &dyn Fn(&mut VersionMetadataFile)| {
+            let mut meta: VersionMetadataFile = serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("meta");
+            change(&mut meta);
+            fs::write(&path, serde_json::to_string(&meta).expect("json")).expect("write");
+        };
+        edit(&|m| {
+            m.branch = Some("main".to_string());
+            m.commit_sha = Some("a".repeat(40));
+        });
+        assert_eq!(last_played_commit(&root, "main"), None);
+
+        record_version_play_start(&root, &built.id).expect("play");
+        edit(&|m| m.commit_sha = Some("b".repeat(40)));
+        assert_eq!(last_played_commit(&root, "main"), Some("a".repeat(40)));
+        assert_eq!(last_played_commit(&root, "dev/other"), None);
+    }
+
+    #[test]
+    fn only_one_unfinished_download_is_kept() {
+        let dir = tempdir().expect("tempdir");
+        let keep = dir.path().join(".partial-aa.zip");
+        fs::write(&keep, b"abc").expect("write");
+        fs::write(dir.path().join(".partial-bb.zip"), b"old").expect("write");
+        fs::write(dir.path().join("other.zip"), b"x").expect("write");
+        remove_other_partials(dir.path(), Some(&keep));
+        assert!(keep.is_file() && dir.path().join("other.zip").is_file());
+        assert!(!dir.path().join(".partial-bb.zip").exists());
+        let (mut hasher, have) = hash_partial(&keep);
+        assert_eq!(have, 3);
+        hasher.update(b"def");
+        assert_eq!(hasher.finalize(), Sha256::digest(b"abcdef"));
     }
 
     #[test]

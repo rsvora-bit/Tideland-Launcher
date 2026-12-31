@@ -6,6 +6,7 @@ mod changelog;
 mod config;
 mod dev_mode;
 mod error;
+mod finder;
 mod platform;
 mod server;
 mod versions;
@@ -105,6 +106,8 @@ pub struct LauncherSnapshot {
     pub storage: StorageUsageStats,
     pub last_updates: Option<UpdateCheckResult>,
     pub config_warning: Option<String>,
+    /// The build outside of the library is still there and playable.
+    pub external_ready: bool,
 }
 
 struct LogStore {
@@ -417,6 +420,17 @@ fn resolve_active_source_dirs(
         ));
     }
 
+    if config.active_source == "external" {
+        let dir = PathBuf::from(config.external_game_path.as_deref().unwrap_or_default());
+        if !finder::is_game_folder(&dir) {
+            return Err(AppError::not_found(
+                "Vybraná složka se hrou už neexistuje. Vyhledej hru znovu v Knihovně verzí.",
+                dir.display().to_string(),
+            ));
+        }
+        return Ok(("external".to_string(), "Hra ze složky v počítači".to_string(), dir, false));
+    }
+
     let version_id = config
         .active_source
         .strip_prefix("version:")
@@ -476,13 +490,14 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
     server_status.browser_running = state.browser_running();
 
     let dev_repo_path = config.dev_repo_path.clone();
+    let external_path = config.external_game_path.clone();
     let active_source = config.active_source.clone();
     let friend_mode = config.friend_mode;
     let versions_dir = state.versions_dir();
     let backups_dir = state.backups_dir();
     let size_cache_arc = state.cached_dir_sizes.clone();
 
-    let (dev_status, versions, backups, browsers, changelog, storage) =
+    let (dev_status, versions, backups, browsers, changelog, storage, external_ready) =
         tokio::task::spawn_blocking(move || -> Result<_, AppError> {
             let dev_status = if friend_mode && dev_repo_path.is_none() {
                 inspect_dev_repo(None)
@@ -533,7 +548,8 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
                 None
             };
 
-            Ok((dev_status, versions, backups, browsers, changelog, storage))
+            let external_ready = external_path.is_some_and(|p| finder::is_game_folder(Path::new(&p)));
+            Ok((dev_status, versions, backups, browsers, changelog, storage, external_ready))
         })
         .await
         .map_err(|err| AppError::io("Chyba při načítání stavu launcheru na pozadí.", err))??;
@@ -563,6 +579,7 @@ async fn get_launcher_snapshot(state: State<'_, AppState>) -> Result<LauncherSna
         storage,
         last_updates,
         config_warning,
+        external_ready,
     })
 }
 
@@ -1184,7 +1201,7 @@ fn store_playable_selection(state: &AppState, cfg: &LauncherConfig) {
 
 /// Starts the game for callers without a window of their own (tray, command line). A failure is logged and the launcher shown.
 async fn launch_or_report(app: &AppHandle, state: &AppState, cfg: &LauncherConfig) {
-    if let Err(err) = launch_resolved_game(app, state, cfg).await {
+    if let Err(err) = launch_resolved_game(app, state, cfg, LaunchPage::Game).await {
         state.append_log(Some(app), "error", &format!("Hru nelze spustit: {}", err.message));
         if let Some(win) = app.get_webview_window("main") {
             let _ = win.show();
@@ -1193,10 +1210,20 @@ async fn launch_or_report(app: &AppHandle, state: &AppState, cfg: &LauncherConfi
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchPage {
+    Game,
+    /// Without the frame limit, in a profile of its own: a browser that already runs ignores new switches.
+    Benchmark,
+    /// The page that checks graphics and storage of the very browser and profile the game uses.
+    BrowserCheck,
+}
+
 async fn launch_resolved_game(
     app: &AppHandle,
     state: &AppState,
     cfg: &LauncherConfig,
+    page: LaunchPage,
 ) -> Result<BrowserLaunchResult, AppError> {
     let _operation_guard = try_launcher_operation_guard(&state.launcher_update_lock)?;
     let (_server, port) = ensure_server_running_inner(app, state, cfg).await?;
@@ -1214,16 +1241,23 @@ async fn launch_resolved_game(
         .find(|p| p.id == active_profile_id)
         .map(|p| (p.mode, Some(p.id.as_str())))
         .unwrap_or((cfg.profile_mode, None));
+    let benchmark = page == LaunchPage::Benchmark;
+    let (eff_profile_mode, eff_profile_dir_name) = if benchmark {
+        (config::ProfileMode::Isolated, Some("benchmark"))
+    } else {
+        (eff_profile_mode, eff_profile_dir_name)
+    };
 
     let result = match launch_browser_app_with_tracker(
         &state.app_data_dir,
         port,
+        page == LaunchPage::BrowserCheck,
         cfg.browser_choice,
         cfg.custom_browser_path.as_deref(),
         eff_profile_mode,
         eff_profile_dir_name,
-        cfg.benchmark_unbounded_fps,
-        cfg.benchmark_disable_vsync,
+        benchmark || cfg.benchmark_unbounded_fps,
+        benchmark || cfg.benchmark_disable_vsync,
         cfg.benchmark_window_size,
         BrowserTracker {
             active_pid: state.active_browser_pid.clone(),
@@ -1251,7 +1285,7 @@ async fn launch_resolved_game(
         );
     }
 
-    if let Some(ver_id) = cfg.active_source.strip_prefix("version:") {
+    if let Some(ver_id) = cfg.active_source.strip_prefix("version:").filter(|_| page == LaunchPage::Game) {
         flush_active_play_session(state, Some(app));
         if let Err(err) = record_version_play_start(&state.versions_dir(), ver_id) {
             state.append_log(
@@ -1306,9 +1340,146 @@ fn validate_launch_target(target: &str, friend_mode: bool) -> Option<String> {
 async fn launch_game(
     app: AppHandle,
     state: State<'_, AppState>,
+    benchmark: Option<bool>,
 ) -> Result<BrowserLaunchResult, AppError> {
     let cfg = read_config_clone(&state)?;
-    launch_resolved_game(&app, &state, &cfg).await
+    let page = if benchmark.unwrap_or(false) { LaunchPage::Benchmark } else { LaunchPage::Game };
+    launch_resolved_game(&app, &state, &cfg, page).await
+}
+
+#[tauri::command]
+async fn open_browser_check_cmd(app: AppHandle, state: State<'_, AppState>) -> Result<BrowserLaunchResult, AppError> {
+    let cfg = read_config_clone(&state)?;
+    launch_resolved_game(&app, &state, &cfg, LaunchPage::BrowserCheck).await
+}
+
+/// Searches only when asked: on macOS the system asks for access to each of these folders.
+#[tauri::command]
+async fn find_games_cmd(app: AppHandle, state: State<'_, AppState>) -> Result<finder::FinderReport, AppError> {
+    let cfg = read_config_clone(&state)?;
+    let paths = app.path();
+    let mut roots: Vec<PathBuf> = [paths.download_dir(), paths.desktop_dir(), paths.document_dir()]
+        .into_iter()
+        .flatten()
+        .collect();
+    roots.extend(cfg.game_scan_dirs.iter().map(PathBuf::from));
+    let mut excluded = vec![state.app_data_dir.clone(), state.versions_dir()];
+    excluded.extend(cfg.dev_repo_path.as_deref().filter(|p| !p.trim().is_empty()).map(PathBuf::from));
+    tokio::task::spawn_blocking(move || finder::find_games(&roots, &excluded))
+        .await
+        .map_err(|err| AppError::io("Hledání hry v počítači selhalo.", err))
+}
+
+#[tauri::command]
+async fn import_found_game_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    name: String,
+) -> Result<InstalledVersion, AppError> {
+    let versions_dir = state.versions_dir();
+    let installed = tokio::task::spawn_blocking(move || {
+        let found = finder::checked_game_path(&path)?;
+        if found.is_dir() {
+            versions::import_game_folder(&found, &versions_dir, name)
+        } else {
+            versions::import_version_bundle(&found, &versions_dir)
+        }
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při importu nalezené hry.", err))??;
+    state.invalidate_storage_cache();
+    state.append_log(Some(&app), "info", &format!("Naimportována nalezená hra {} (ID {}).", installed.name, installed.id));
+    Ok(installed)
+}
+
+#[tauri::command]
+async fn show_found_game_cmd(path: String) -> Result<(), AppError> {
+    let found = finder::checked_game_path(&path)?;
+    let dir = if found.is_dir() { found.as_path() } else { found.parent().unwrap_or(&found) };
+    platform::open_in_file_manager(dir)
+}
+
+/// Commits that came to the selected branch build since this branch was played last.
+#[tauri::command]
+async fn changes_since_played_cmd(
+    state: State<'_, AppState>,
+    version_id: String,
+) -> Result<Vec<branches::BranchCommitSummary>, AppError> {
+    let versions_dir = state.versions_dir();
+    let data_dir = state.app_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let versions = list_installed_versions(&versions_dir)?;
+        let Some((branch, commit)) = versions
+            .into_iter()
+            .find(|v| v.id == version_id)
+            .and_then(|v| v.branch.zip(v.commit_sha))
+        else {
+            return Ok(Vec::new());
+        };
+        match versions::last_played_commit(&versions_dir, &branch) {
+            Some(played) => branches::commits_between(&data_dir, &played, &commit),
+            None => Ok(Vec::new()),
+        }
+    })
+    .await
+    .map_err(|err| AppError::io("Chyba při čtení změn od posledního hraní.", err))?
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallerCheck {
+    ok: bool,
+    file_name: String,
+    version: String,
+}
+
+/// Name of the release file for a downloaded one. Browsers add things like ` (1)` and may put a space for the dot.
+fn installer_asset(file_name: &str) -> Option<(String, String)> {
+    let rest = file_name.replace(' ', ".");
+    let rest = rest.strip_prefix("Tideland.Launcher_")?;
+    let (version, kind) = rest.split_once('_')?;
+    if version.split('.').count() != 3 || !version.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    let suffix = [("x64-setup", ".exe"), ("x64_en-US", ".msi"), ("universal", ".dmg")]
+        .into_iter()
+        .find(|(start, end)| kind.starts_with(start) && kind.ends_with(end))?;
+    Some((version.to_string(), format!("Tideland.Launcher_{version}_{}{}", suffix.0, suffix.1)))
+}
+
+#[tauri::command]
+async fn verify_installer_cmd(path: String) -> Result<InstallerCheck, AppError> {
+    let file = PathBuf::from(path.trim());
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let (version, asset) = installer_asset(&name).ok_or_else(|| {
+        AppError::invalid_input(
+            "Tohle není instalátor Tideland Launcheru, nebo byl přejmenovaný. Název začíná Tideland.Launcher_ a číslem verze.",
+            name.clone(),
+        )
+    })?;
+    let url = format!("https://github.com/rsvora-bit/Tideland-Launcher/releases/download/v{version}/{asset}.sha256");
+    let failed = |detail: String| AppError::network(format!("Kontrolní součet verze {version} se nepodařilo stáhnout z GitHubu."), detail);
+    let response = versions::github_download_client()?
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|err| failed(err.to_string()))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(AppError::new(
+            "CHECKSUM_MISSING",
+            format!("Vydání {version} na GitHubu nemá kontrolní součet pro {name}. Soubor nejde ověřit, stáhni novější vydání."),
+            url,
+        ));
+    }
+    let response = response.error_for_status().map_err(|err| failed(err.to_string()))?;
+    let text = response.text().await.map_err(|err| failed(err.to_string()))?;
+    let expected = versions::parse_sha256_digest(text.split_whitespace().next()).ok_or_else(|| failed("no digest".to_string()))?;
+    let actual = tokio::task::spawn_blocking(move || versions::sha256_file_hex(&file))
+        .await
+        .map_err(|err| AppError::io("Chyba při výpočtu SHA-256.", err))??;
+    Ok(InstallerCheck { ok: actual.eq_ignore_ascii_case(&expected), file_name: name, version })
 }
 
 #[tauri::command]
@@ -2367,6 +2538,13 @@ async fn export_config_cmd(
     let mut cfg = read_config_clone(&state)?;
     cfg.dev_repo_path = None;
     cfg.custom_browser_path = None;
+    // Paths of this computer mean nothing elsewhere.
+    cfg.external_game_path = None;
+    cfg.game_scan_dirs.clear();
+    cfg.hidden_found_games.clear();
+    if cfg.active_source == "external" {
+        cfg.active_source = LauncherConfig::default().active_source;
+    }
     let json = serde_json::to_string_pretty(&cfg)
         .map_err(|err| AppError::io("Nepodařilo se serializovat konfiguraci.", err))?;
     let dest = PathBuf::from(dest_path.trim());
@@ -2837,6 +3015,12 @@ pub fn run() {
             start_server_only,
             stop_server,
             launch_game,
+            open_browser_check_cmd,
+            find_games_cmd,
+            import_found_game_cmd,
+            show_found_game_cmd,
+            changes_since_played_cmd,
+            verify_installer_cmd,
             list_versions_cmd,
             import_zip_version,
             set_version_pinned_cmd,
@@ -2972,6 +3156,33 @@ mod tests {
             out,
             "Chyba v <HOME>/Library/Application Support/TidelandLauncher a /Volumes/<USER>/x"
         );
+    }
+
+    #[test]
+    fn installer_names_map_to_release_files() {
+        let asset = |name: &str| super::installer_asset(name).map(|(_, asset)| asset);
+        assert_eq!(asset("Tideland.Launcher_0.7.0_x64-setup.exe").as_deref(), Some("Tideland.Launcher_0.7.0_x64-setup.exe"));
+        assert_eq!(asset("Tideland Launcher_0.7.0_x64-setup (1).exe").as_deref(), Some("Tideland.Launcher_0.7.0_x64-setup.exe"));
+        assert_eq!(asset("Tideland.Launcher_0.7.0_universal.dmg").as_deref(), Some("Tideland.Launcher_0.7.0_universal.dmg"));
+        for bad in ["setup.exe", "Tideland.Launcher_0.7_x64-setup.exe", "Tideland.Launcher_../../x_x64-setup.exe", "Tideland.Launcher_0.7.0_x64-setup.zip"] {
+            assert_eq!(asset(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn external_folder_is_played_only_while_it_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let game = dir.path().join("dist");
+        fs::create_dir_all(game.join("assets")).expect("assets");
+        fs::write(game.join("index.html"), "<title>TIDELAND</title><script src=\"./assets/a.js\"></script>").expect("page");
+        let cfg = LauncherConfig {
+            active_source: "external".to_string(),
+            external_game_path: Some(game.display().to_string()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_active_source_dirs(dir.path(), &cfg).expect("playable").2, game);
+        fs::remove_file(game.join("index.html")).expect("remove");
+        assert!(resolve_active_source_dirs(dir.path(), &cfg).is_err());
     }
 
     #[test]

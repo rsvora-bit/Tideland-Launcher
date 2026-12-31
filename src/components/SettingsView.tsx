@@ -7,7 +7,9 @@ import type {
   LaunchPreset,
   LauncherUpdateInfo,
   ProfileMode,
+  RemoteBranchInfo,
 } from '../types';
+import { BranchTracking } from './BranchTracking';
 import { browserChoices, isMac, opensPlainWindow } from '../utils/platform';
 
 interface SettingsViewProps {
@@ -37,6 +39,10 @@ interface SettingsViewProps {
     target: 'data' | 'backups' | 'versions' | 'gitCache' | 'isolatedProfile' | 'devRepo'
   ) => void;
   onCheckUpdates: () => void;
+  remoteBranches: readonly RemoteBranchInfo[];
+  canCheckBrowser: boolean;
+  onCheckBrowser: () => void;
+  onVerifyInstaller: () => void;
 }
 
 const WINDOW_SIZE_OPTIONS: Array<[BenchmarkWindowSize, string]> = [
@@ -72,6 +78,10 @@ export function SettingsView({
   onReopenWizard,
   onOpenFolder,
   onCheckUpdates,
+  remoteBranches,
+  canCheckBrowser,
+  onCheckBrowser,
+  onVerifyInstaller,
 }: SettingsViewProps) {
   const mac = isMac(browsers);
   const [portInput, setPortInput] = useState(String(config.port));
@@ -421,6 +431,15 @@ export function SettingsView({
         <section className="glass-card">
           <div className="card-header-row">
             <h2 className="card-title">Prohlížeč &amp; profil</h2>
+            <button
+              type="button"
+              className="btn btn-sea"
+              disabled={!canCheckBrowser}
+              title={canCheckBrowser ? 'Otevře v prohlížeči hry stránku, která ověří WebGL 2, grafickou kartu a místo na savy' : 'Nejdřív vyber nainstalovanou hru'}
+              onClick={onCheckBrowser}
+            >
+              Zkontrolovat prohlížeč
+            </button>
           </div>
 
           <div className="field-row">
@@ -492,8 +511,8 @@ export function SettingsView({
                 <button
                   key={mode}
                   type="button"
-                  className={config.profileMode === mode ? 'active' : ''}
-                  onClick={() => commitConfig({ profileMode: mode })}
+                  className={(config.defaultProfileId ?? config.profileMode) === mode ? 'active' : ''}
+                  onClick={() => commitConfig({ profileMode: mode, defaultProfileId: mode })}
                 >
                   {label}
                 </button>
@@ -701,6 +720,8 @@ export function SettingsView({
                 onChange={(e) => commitConfig({ autoTrackLatestDev: e.target.checked })}
               />
             </div>
+
+            <BranchTracking config={config} remoteBranches={remoteBranches} disabled={saving} onChange={(patch) => void commitConfig(patch)} />
 
             <div className="field-row">
               <label className="field-label" htmlFor="dev-repo-path-input">
@@ -960,9 +981,14 @@ export function SettingsView({
               {launcherUpdate?.updateAvailable ? ` · dostupná ${launcherUpdate.latestTag}` : ''}
             </span>
           </div>
-          <button type="button" className="btn" disabled={checkingUpdates} onClick={onCheckUpdates}>
-            {checkingUpdates ? 'Kontroluji…' : 'Zkontrolovat aktualizace'}
-          </button>
+          <div className="inline-group">
+            <button type="button" className="btn" title="Vyber stažený instalátor. Launcher spočítá jeho součet a porovná ho s vydáním na GitHubu." onClick={onVerifyInstaller}>
+              Ověřit instalátor (SHA-256)…
+            </button>
+            <button type="button" className="btn" disabled={checkingUpdates} onClick={onCheckUpdates}>
+              {checkingUpdates ? 'Kontroluji…' : 'Zkontrolovat aktualizace'}
+            </button>
+          </div>
         </div>
         {launcherUpdate?.updateAvailable && (
           <p className="field-hint" style={{ marginBottom: 0 }}>

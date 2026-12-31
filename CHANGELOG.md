@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.8.0
+
+### Features
+
+- **Hra už v počítači:** launcher najde rozbalenou hru i archivy .zip ve Stažených souborech, na Ploše, v Dokumentech a ve složkách, které přidáš. Rozbalenou hru jde hrát přímo tam, kde je, nebo ji importovat do knihovny.
+- Hlavní obrazovka ukazuje, kde vybraná hra leží. Cestu jde zkopírovat a složku otevřít.
+- **Historie stahování** s důvodem chyby a tlačítkem Zkusit znovu. Přerušené stahování vydání naváže tam, kde skončilo.
+- **Co je nového od posledního hraní:** vydání nebo změny větve, které přibyly.
+- **Zkontrolovat prohlížeč** ověří v prohlížeči hry WebGL 2, grafickou kartu a místo na savy.
+- **Ověřit SHA-256** nově počítá součet přímo v launcheru. Stačí vybrat stažený instalátor.
+- **Spustit k měření** otevře hru bez limitu FPS a VSync ve vlastním profilu, takže savy zůstanou stranou.
+
+### Improvements
+
+- V dolní liště jde vybrat kterýkoli pojmenovaný profil prohlížeče. Když ho prohlížeč neumí, launcher to napíše.
+- U každé větve se volí, jestli ji nesledovat, jen upozornit, nebo stahovat automaticky.
+- Připomínka zálohy savů řekne, proč je přechod mezi hrami rizikový, a ukáže poslední zálohu. Nově se ozve i mezi stabilní a vývojovou hrou a před aktualizací větve hrané od poslední zálohy.
+- Graf benchmarků má osy, data a popisek po najetí myší. Porovnání buildů bez obrázků vypíše změněné složky.
+
+### Fixed
+
+- Přepínač profilu prohlížeče nic neměnil: hra se dál spouštěla s původním profilem.
+- V nejužším okně nebyl v dolní liště vidět průběh a rychlost stahování.
+- Pruh úložiště nepočítal vždy všechny položky a malé podíly zkresloval.
+- Chyba portu se ukazovala u jiné verze, než které patřila.
+- Pomalá starší odpověď při obnovení už nepřepíše novější stav.
+
 ## v0.7.0
 
 ### Features

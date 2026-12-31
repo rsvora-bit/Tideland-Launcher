@@ -1,16 +1,3 @@
-const DOWNLOADS = 'https://github.com/rsvora-bit/Tideland-Launcher/releases/download';
-
-/** Command that compares a downloaded installer with the checksum of the release. Only a plain version may enter it. */
-export function checksumCommand(tag: string, mac: boolean): string | null {
-  const version = tag.trim().replace(/^v/i, '');
-  if (!/^\d+\.\d+\.\d+$/.test(version)) return null;
-  const file = mac ? `Tideland.Launcher_${version}_universal.dmg` : `Tideland.Launcher_${version}_x64-setup.exe`;
-  const sum = `${DOWNLOADS}/v${version}/${file}.sha256`;
-  return mac
-    ? `cd ~/Downloads && curl -fsSL "${sum}" | shasum -a 256 -c -`
-    : `$s = curl.exe -fsSL "${sum}"; if (!$s) { 'SOUCET NELZE STAHNOUT' } elseif ((Get-FileHash "$HOME\\Downloads\\${file}" -Algorithm SHA256).Hash -eq ($s -split '\\s+')[0]) { 'OK' } else { 'NESOUHLASI' }`;
-}
-
 /** Turns an error of the updater into advice. The original text stays at the end for a bug report. */
 export function explainUpdaterError(error: unknown, mac: boolean): string {
   const raw = (error instanceof Error ? error.message : String(error)).trim();

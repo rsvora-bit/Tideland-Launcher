@@ -2,7 +2,7 @@ use crate::error::AppError;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderValue, Method, Request, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::Router;
 use chrono::Local;
 use percent_encoding::percent_decode_str;
@@ -191,6 +191,8 @@ pub async fn start_server(
     })
 }
 
+pub const BROWSER_CHECK_PATH: &str = "/__launcher/check";
+
 pub fn build_router(canonical_root: PathBuf, port: u16, source_id: String) -> Router {
     let state = ServerState {
         canonical_root: Arc::new(canonical_root),
@@ -225,6 +227,10 @@ async fn serve_asset(State(state): State<ServerState>, req: Request<Body>) -> Re
     }
 
     let raw_path = req.uri().path();
+    // Same address as the game, so it sees the same graphics and the same store of saves.
+    if raw_path == BROWSER_CHECK_PATH {
+        return ([(header::CACHE_CONTROL, "no-store")], Html(include_str!("check.html"))).into_response();
+    }
     let resolution = resolve_safe_request(&state.canonical_root, raw_path).await;
 
     let file_path = match resolution {
@@ -508,6 +514,21 @@ mod tests {
             mime_for_path(Path::new("manifest.json")),
             "application/json; charset=utf-8"
         );
+    }
+
+    #[tokio::test]
+    async fn browser_check_page_is_served_only_to_local_hosts() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("index.html"), "<html>game</html>").expect("write");
+        let port = find_free_port();
+        let handle = start_server(dir.path().to_path_buf(), port, "test".into(), "Test".into()).await.expect("start");
+        let url = format!("http://127.0.0.1:{port}{BROWSER_CHECK_PATH}");
+        let client = reqwest::Client::new();
+        let page = client.get(&url).send().await.expect("get").text().await.expect("text");
+        assert!(page.contains("webgl2"));
+        let foreign = client.get(&url).header("Host", "evil.example").send().await.expect("get");
+        assert_eq!(foreign.status().as_u16(), 403);
+        handle.stop().await;
     }
 
     #[tokio::test]

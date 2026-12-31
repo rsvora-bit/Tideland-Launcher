@@ -1,14 +1,15 @@
 import { useTransferText } from '../utils/useTransfer';
-import { useEffect, useState } from 'react';
+import { useElapsedSeconds } from '../utils/useElapsedSeconds';
+import { activeProfile } from '../utils/profiles';
 import type {
   BrowserDetection,
   BuildStatusEvent,
   DownloadProgressEvent,
   LauncherConfig,
-  ProfileMode,
+  BrowserProfile,
   ServerStatus,
 } from '../types';
-import { browserChoices, detectedBrowserName } from '../utils/platform';
+import { browserChoices, detectedBrowserName, opensPlainWindow } from '../utils/platform';
 
 interface ActionDockProps {
   config: LauncherConfig;
@@ -27,7 +28,7 @@ interface ActionDockProps {
   errorLogCount: number;
   totalLogCount: number;
   onToggleLogs: () => void;
-  onSwitchProfileMode: (mode: ProfileMode) => void;
+  onSelectProfile: (profile: BrowserProfile) => void;
   onPlay: () => void;
   onInstall: () => void;
   onUpdateBranch: (branch: string) => void;
@@ -51,30 +52,19 @@ export function ActionDock({
   errorLogCount,
   totalLogCount,
   onToggleLogs,
-  onSwitchProfileMode,
+  onSelectProfile,
   onPlay,
   onInstall,
   onUpdateBranch,
   onCancelBuild,
   onStopServer,
 }: ActionDockProps) {
-  const [elapsedSec, setElapsedSec] = useState(0);
-
-  useEffect(() => {
-    if (!buildRunning || !buildStatus?.startedAtMs) {
-      setElapsedSec(0);
-      return;
-    }
-    const update = () => {
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - buildStatus.startedAtMs!) / 1000)));
-    };
-    update();
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
-  }, [buildRunning, buildStatus?.startedAtMs]);
+  const elapsedSec = useElapsedSeconds(buildRunning, buildStatus?.startedAtMs);
 
   const transfer = useTransferText(downloadProgress);
 
+  // The narrowest window has no room for the progress and the choice of the profile at once.
+  const busy = buildRunning || (downloadProgress !== null && downloadProgress.phase !== 'done');
   const devMode = config.developerMode ?? false;
 
   const chosenBrowser = browserChoices(browsers).find(([id]) => id === config.browserChoice)?.[1];
@@ -88,25 +78,33 @@ export function ActionDock({
           )
         : `Systémový ${chosenBrowser}`;
 
-  const nextProfile: ProfileMode =
-    config.profileMode === 'system' ? 'isolated' : 'system';
+  const profile = activeProfile(config);
+  // Arc and Safari open a normal window, so a separate profile would be a promise the browser does not keep.
+  const noProfiles = opensPlainWindow(config.browserChoice, browsers);
 
   return (
     <footer className="action-dock">
       <div className="dock-left">
-        {devMode && (
+        {devMode && !busy && (
           <>
-            <button
-              type="button"
-              className="btn"
-              title="Přepnout režim profilu prohlížeče"
-              onClick={() => onSwitchProfileMode(nextProfile)}
+            <select
+              className="select dock-profile"
+              aria-label="Profil prohlížeče"
+              title={noProfiles ? 'Vybraný prohlížeč neumí oddělené profily. Hra použije jeho běžný profil.' : 'Každý profil má vlastní savy'}
+              disabled={noProfiles || server.running}
+              value={noProfiles ? '' : (profile?.id ?? '')}
+              onChange={(event) => {
+                const next = config.browserProfiles?.find((item) => item.id === event.target.value);
+                if (next) onSelectProfile(next);
+              }}
             >
-              <span>Profil:</span>
-              <strong style={{ color: 'var(--sea)' }}>
-                {config.profileMode === 'system' ? systemProfileLabel : 'Oddělený profil'}
-              </strong>
-            </button>
+              {(noProfiles || !profile) && <option value="">Profil: {systemProfileLabel}</option>}
+              {(config.browserProfiles ?? []).map((item) => (
+                <option key={item.id} value={item.id}>
+                  Profil: {item.id === 'system' ? systemProfileLabel : item.id === 'isolated' ? 'Oddělený profil' : item.name}
+                </option>
+              ))}
+            </select>
             <span className="badge badge-sea" title="Lokální port pro localStorage savy">
               127.0.0.1:{effectivePort}
             </span>
@@ -131,7 +129,7 @@ export function ActionDock({
                 }
               />
             </div>
-            <span className="field-hint">
+            <span className="field-hint dock-status">
               {buildStatus?.message ?? 'Připravuji hru…'}
               {buildStatus?.startedAtMs ? ` (${elapsedSec} s` : ''}
               {buildStatus?.startedAtMs && buildStatus?.estimatedTotalSec
@@ -166,17 +164,21 @@ export function ActionDock({
                 }
               />
             </div>
-            <span className="field-hint">
-              {downloadProgress.phase === 'extracting'
-                ? `Rozbaluji ${downloadProgress.tagName}…`
-                : `Stahuji ${downloadProgress.tagName} · ${transfer}`}
+            <span className="field-hint dock-status">
+              {downloadProgress.phase === 'extracting' ? (
+                `Rozbaluji ${downloadProgress.tagName}…`
+              ) : (
+                <>
+                  Stahuji {downloadProgress.tagName} · <span className="dock-speed">{transfer}</span>
+                </>
+              )}
             </span>
           </div>
         )}
       </div>
 
       <div className="dock-right">
-        {ready && !buildRunning && launchTarget && (
+        {ready && !busy && launchTarget && (
           <span className="field-hint dock-target" title={`Spustí se: ${launchTarget}`}>
             {launchTarget}
           </span>

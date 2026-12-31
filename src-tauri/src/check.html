@@ -1,0 +1,20 @@
+<!doctype html><html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Kontrola prohlížeče</title>
+<style>body{margin:0;padding:40px 24px;background:#0a1311;color:#ebeadd;font:16px/1.5 system-ui,sans-serif}main{max-width:680px;margin:auto}h1{font-size:28px;margin:0 0 4px}p{color:#9ba7a2}li{list-style:none;padding:14px 16px;margin:10px 0;border:1px solid #ebeadd22;border-left:4px solid #6fa88f;border-radius:6px}li.warn{border-left-color:#d5b577}li.bad{border-left-color:#d96b5a}ul{padding:0}b{display:block}span{color:#c5cec6;overflow-wrap:anywhere}</style></head>
+<body><main><h1>Kontrola prohlížeče pro Tideland</h1><p>Měří se jen v tomto okně. Nic se nikam neposílá a savy se nemění.</p><ul id="list"></ul></main>
+<script>
+const list=document.getElementById('list');
+const add=(state,title,text)=>{const li=document.createElement('li');li.className=state;const b=document.createElement('b');b.textContent=({ok:'✓ ',warn:'! ',bad:'✗ '})[state]+title;const s=document.createElement('span');s.textContent=text;li.append(b,s);list.append(li)};
+const gl=document.createElement('canvas').getContext('webgl2');
+if(!gl)add('bad','WebGL 2 nefunguje','Hra se nespustí. Zapni v prohlížeči hardwarovou akceleraci a aktualizuj ovladač grafiky.');
+else{add('ok','WebGL 2 funguje','Největší textura '+gl.getParameter(gl.MAX_TEXTURE_SIZE)+' px.');
+const info=gl.getExtension('WEBGL_debug_renderer_info');const card=String(gl.getParameter(info?info.UNMASKED_RENDERER_WEBGL:gl.RENDERER));
+const soft=/swiftshader|llvmpipe|software|basic render/i.test(card);
+add(soft?'bad':'ok',soft?'Hardwarová akcelerace je vypnutá':'Hra použije grafickou kartu',card+(soft?' — zapni ji v nastavení prohlížeče v části Systém.':' — pokud má počítač dvě grafiky, má tu být ta výkonnější.'))}
+try{const probe='tideland-launcher:check';localStorage.setItem(probe,'1');localStorage.removeItem(probe);
+let used=0,saves=0;for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);used+=k.length+localStorage.getItem(k).length;if(k.startsWith('tideland:save:'))saves++}
+// Browsers allow about 5 million characters for one address.
+const share=used/5242880;const mb=(used/1048576).toFixed(1).replace('.',',');
+add(share>.85?'bad':share>.6?'warn':'ok','Místo na savy',mb+' z přibližně 5 MB, uložených pozic: '+saves+(share>.6?' — starší pozice vyexportuj a smaž, jinak se další uložení nemusí vejít.':'.'))}
+catch(e){add('bad','Savy nejdou uložit','Prohlížeč úložiště zakázal, nebo je plné ('+e.name+'). Nepoužívej anonymní okno.')}
+add('ok','Adresa savů',location.origin+' — jiný port nebo jiný profil prohlížeče má vlastní savy.');
+</script></body></html>

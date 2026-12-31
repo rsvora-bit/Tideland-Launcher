@@ -787,3 +787,90 @@ select:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.dock-profile {
+  width: auto;
+  max-width: 220px;
+}
+
+/* A long status takes two lines instead of pushing the play button away. */
+.dock-left > .inline-group {
+  flex: 1;
+  min-width: 0;
+}
+
+.dock-left .progress-track {
+  flex: 0 1 150px;
+  min-width: 60px;
+}
+
+.dock-status {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.dock-speed {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-areas {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.fps-chart {
+  position: relative;
+  margin-bottom: 14px;
+}
+
+.fps-chart i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.fps-chart svg {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  touch-action: pan-y;
+}
+
+.fps-chart text {
+  fill: var(--text-muted);
+  font-size: 11px;
+}
+
+.fps-chart .fps-value {
+  fill: var(--text-main);
+  font-weight: 600;
+}
+
+.fps-grid {
+  stroke: var(--border-glass);
+}
+
+.fps-cross {
+  stroke: var(--border-strong);
+}
+
+.fps-tip {
+  position: absolute;
+  top: 34px;
+  display: grid;
+  gap: 2px;
+  max-width: 260px;
+  padding: 8px 10px;
+  pointer-events: none;
+  font-size: 12px;
+  color: var(--text-soft);
+  background: var(--bg-elevated-strong);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { diffAreas } from '../utils/diffAreas';
 import { formatBytes, launcherApi } from '../api/launcher';
 import type {
   InstalledVersion,
@@ -32,7 +33,7 @@ interface StorageViewProps {
 function formatGbMb(bytes: number): string {
   const gb = bytes / (1024 * 1024 * 1024);
   if (gb >= 1) {
-    return `${gb.toFixed(2)} GB (${formatBytes(bytes)})`;
+    return `${gb.toFixed(2)} GB`;
   }
   return formatBytes(bytes);
 }
@@ -79,18 +80,15 @@ export function StorageView({
     return () => { cancelled = true; };
   }, [diffReport?.idB, versions]);
 
-  const showGitCache = !config.friendMode && (config.developerMode ?? false);
-  const visibleGitBytes = showGitCache ? storage.gitCacheBytes : 0;
   const totalApp =
-    storage.versionsBytes +
-    visibleGitBytes +
-    (storage.saveBackupsBytes ?? 0) +
-    (storage.browserProfilesBytes ?? 0);
-  const denom = Math.max(totalApp, 1);
-  const pctVersions = Math.round((storage.versionsBytes / denom) * 100);
-  const pctGit = showGitCache ? Math.round((visibleGitBytes / denom) * 100) : 0;
-  const pctBackups = Math.round(((storage.saveBackupsBytes ?? 0) / denom) * 100);
-  const pctProfiles = Math.max(0, 100 - pctVersions - pctGit - pctBackups);
+    storage.totalAppBytes ??
+    storage.versionsBytes + storage.gitCacheBytes + (storage.saveBackupsBytes ?? 0) + (storage.browserProfilesBytes ?? 0);
+  const parts = [
+    { name: 'Verze', bytes: storage.versionsBytes, color: 'var(--copper)' },
+    { name: 'Zdrojové soubory větví (git-cache)', bytes: storage.gitCacheBytes, color: 'var(--sea)' },
+    { name: 'Zálohy savů', bytes: storage.saveBackupsBytes ?? 0, color: 'var(--warn)' },
+    { name: 'Profily prohlížeče', bytes: storage.browserProfilesBytes ?? 0, color: '#8a8f98' },
+  ];
 
   const handleVerify = async (id: string) => {
     setVerifyingId(id);
@@ -163,21 +161,17 @@ export function StorageView({
           }}
           aria-label="Rozložení místa na disku"
         >
-          <div style={{ width: `${pctVersions}%`, background: 'var(--copper)' }} title={`Verze: ${formatBytes(storage.versionsBytes)}`} />
-          {!config.friendMode && (config.developerMode ?? false) && (
-            <div style={{ width: `${pctGit}%`, background: 'var(--sea)' }} title={`git-cache: ${formatBytes(storage.gitCacheBytes)}`} />
-          )}
-          <div style={{ width: `${pctBackups}%`, background: '#6fa88f' }} title={`Zálohy: ${formatBytes(storage.saveBackupsBytes ?? 0)}`} />
-          <div style={{ width: `${pctProfiles}%`, background: '#8a8f98' }} title={`Profily: ${formatBytes(storage.browserProfilesBytes ?? 0)}`} />
+          {parts.filter((part) => part.bytes > 0).map((part) => (
+            <div key={part.name} style={{ flex: `${part.bytes} 0 0`, background: part.color }} title={`${part.name}: ${formatBytes(part.bytes)}`} />
+          ))}
         </div>
 
         <div className="inline-group" style={{ flexWrap: 'wrap', gap: '14px' }}>
-          <span className="field-hint">● Verze: <strong>{formatBytes(storage.versionsBytes)}</strong></span>
-          {!config.friendMode && (config.developerMode ?? false) && (
-            <span className="field-hint">● git-cache: <strong>{formatBytes(storage.gitCacheBytes)}</strong></span>
-          )}
-          <span className="field-hint">● Zálohy savů: <strong>{formatBytes(storage.saveBackupsBytes ?? 0)}</strong></span>
-          <span className="field-hint">● Profily prohlížeče: <strong>{formatBytes(storage.browserProfilesBytes ?? 0)}</strong></span>
+          {parts.map((part) => (
+            <span key={part.name} className="field-hint">
+              <span style={{ color: part.color }}>●</span> {part.name}: <strong>{formatBytes(part.bytes)}</strong>
+            </span>
+          ))}
         </div>
       </section>
 
@@ -443,11 +437,18 @@ export function StorageView({
                     </div>
                   )}
                   {(() => {
+                    // Without pictures the list says where the changes are.
                     if (diffPreviewImages.length === 0) {
-                      return (
-                        <span className="field-hint" style={{ marginTop: '6px' }}>
-                          Pro toto srovnání není dostupný bezpečně ověřený náhled změn.
-                        </span>
+                      const areas = diffAreas(diffReport);
+                      return areas.length === 0 ? (
+                        <span className="field-hint">Oba buildy mají stejné soubory.</span>
+                      ) : (
+                        <ul className="diff-areas">
+                          {areas.slice(0, 8).map(([area, count]) => (
+                            <li key={area}><code>{area}</code> {count.join(' · ')}</li>
+                          ))}
+                          {areas.length > 8 && <li>a dalších {areas.length - 8} složek</li>}
+                        </ul>
                       );
                     }
                     return (

@@ -199,13 +199,14 @@ fn resolve_custom_bundle(bundle: &Path) -> Result<ResolvedBrowser, AppError> {
 
 pub fn build_launch_args(
     port: u16,
+    check_page: bool,
     profile_mode: ProfileMode,
     isolated_profile_dir: &Path,
     benchmark_unbounded_fps: bool,
     benchmark_disable_vsync: bool,
     benchmark_window_size: BenchmarkWindowSize,
 ) -> Result<(String, Vec<OsString>), AppError> {
-    let url = validate_local_game_url(port)?;
+    let url = page_url(port, check_page)?;
     let mut args: Vec<OsString> = Vec::with_capacity(6);
     args.push(OsString::from(format!("--app={url}")));
 
@@ -242,10 +243,17 @@ pub struct BrowserTracker {
     pub isolated_pids: Arc<Mutex<Vec<u32>>>,
 }
 
+/// Address of the game, or of the page that checks the browser.
+fn page_url(port: u16, check_page: bool) -> Result<String, AppError> {
+    let url = validate_local_game_url(port)?;
+    Ok(if check_page { format!("{}{}", url.trim_end_matches('/'), crate::server::BROWSER_CHECK_PATH) } else { url })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn launch_browser_app_with_tracker(
     app_data_dir: &Path,
     port: u16,
+    check_page: bool,
     browser_choice: BrowserChoice,
     custom_browser_path: Option<&str>,
     profile_mode: ProfileMode,
@@ -257,7 +265,7 @@ pub fn launch_browser_app_with_tracker(
 ) -> Result<BrowserLaunchResult, AppError> {
     let browser = resolve_browser_executable(browser_choice, custom_browser_path)?;
     if !browser.app_mode {
-        return open_in_plain_window(browser, port, benchmark_window_size);
+        return open_in_plain_window(browser, port, check_page, benchmark_window_size);
     }
     let (browser_name, exe_path) = (browser.name, browser.path);
 
@@ -295,6 +303,7 @@ pub fn launch_browser_app_with_tracker(
 
     let (url, args) = build_launch_args(
         port,
+        check_page,
         profile_mode,
         &isolated_dir,
         benchmark_unbounded_fps,
@@ -347,9 +356,10 @@ pub fn launch_browser_app_with_tracker(
 fn open_in_plain_window(
     browser: ResolvedBrowser,
     port: u16,
+    check_page: bool,
     benchmark_window_size: BenchmarkWindowSize,
 ) -> Result<BrowserLaunchResult, AppError> {
-    let url = validate_local_game_url(port)?;
+    let url = page_url(port, check_page)?;
     let context = format!("Nepodařilo se spustit prohlížeč {}.", browser.name);
     if browser.path.as_os_str().is_empty() {
         platform::macos::run_open(&[url.as_ref()], &context)?;
@@ -375,6 +385,7 @@ fn open_in_plain_window(
 fn open_in_plain_window(
     browser: ResolvedBrowser,
     _port: u16,
+    _check_page: bool,
     _benchmark_window_size: BenchmarkWindowSize,
 ) -> Result<BrowserLaunchResult, AppError> {
     Err(AppError::not_found(
@@ -394,6 +405,7 @@ mod tests {
         );
         let (url, args) = build_launch_args(
             4173,
+            false,
             ProfileMode::Isolated,
             &profile,
             true,

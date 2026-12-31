@@ -5,6 +5,13 @@
 | Windows `v0.7.0` (`.exe`, `.msi`) | [Vydání](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.7.0) |
 | macOS `v0.7.0` (`.dmg`, `.app`) | [Vydání](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.7.0) |
 
+## v0.8.0 — hra v počítači
+
+- Hledání prochází nejvýš čtyři úrovně složek a má limit počtu. Přeskakuje odkazy, skryté složky, `node_modules` a soubory, které jsou jen v cloudu. Na macOS začne až po kliknutí, protože systém žádá o přístup ke složkám.
+- Navázání stahování funguje jen u vydání se známým SHA-256. Bez něj nejde poznat, že obě části patří k sobě.
+- Launcher neumí přečíst savy z prohlížeče, proto je sám nezálohuje. Jen připomene ruční export ze hry.
+- Rozběhnuté stahování vydání nejde zrušit. Stažení větve ano.
+
 ## v0.7.0 — sjednocení
 
 - HRÁT závisí na jediném pravidle společném pro tlačítko, domovskou obrazovku i klávesovou zkratku. Smazaná verze se nenahrazuje jinou.
@@ -41,8 +48,12 @@
 - Plné Windows a macOS balíčky se sestavují ručně přes `workflow_dispatch`. Rychlé kontroly PR běží samostatně na obou platformách.
 - Savy hry jsou uloženy v browser `localStorage` pod pěti klíči `tideland:save:v1:slot:1` až `:5`; nastavení hry používá `tideland:settings:v1`. Launcher tyto klíče neupravuje. Jejich zachování závisí na zachování browser profilu a původu `http://127.0.0.1:<port>`.
 
-### Zbývající ověření
+### Seznam k ověření před vydáním
 
-- Ověřit podepsané instalační balíčky obou platforem a manifest `latest.json` před ručním publikováním draftu.
-- Ověřit aktualizaci na skutečném macOS, včetně oprávnění, profilu a ukončování serveru. Verzi `v0.6.2` vyzkoušel vlastník na Macu 31. 12. 2026 a funguje; jednotlivé body tohoto seznamu zatím zapsané nejsou.
+Platí pro každé vydání. Vlastník vyzkoušel na Macu 31. 12. 2026 verzi `v0.6.2` a fungovala. Pro `v0.7.0` a `v0.8.0` zatím zápis z Macu není.
+
+- [ ] Podepsané balíčky obou platforem, jejich `.sha256` a manifest `latest.json` v draftu.
+- [ ] Windows: aktualizace z předchozí verze, HRÁT, zavření okna a uvolnění portu.
+- [ ] macOS: aktualizace z předchozí verze, Gatekeeper, HRÁT s vybraným profilem a ukončení serveru.
+- [ ] macOS: Najít hru v počítači, včetně odmítnutého přístupu ke složce.
 - Vydané Windows v0.5.2 se aktualizuje ruční instalací; starší verze nemají nový updater. Viz [signed-updater.md](signed-updater.md).

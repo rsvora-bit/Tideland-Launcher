@@ -58,6 +58,30 @@ export interface LauncherConfig {
   firstRunCompleted?: boolean;
   termsAcceptedVersion?: string | null;
   customDataDir?: string | null;
+  externalGamePath?: string | null;
+  gameScanDirs?: string[];
+  hiddenFoundGames?: string[];
+  autoDownloadBranches?: string[];
+}
+
+export interface FoundGame {
+  kind: 'external-dist' | 'archive-zip';
+  path: string;
+  name: string;
+  sizeBytes: number | null;
+  modifiedAt: string | null;
+}
+
+export interface FinderReport {
+  games: FoundGame[];
+  searched: string[];
+  incomplete: boolean;
+}
+
+export interface InstallerCheck {
+  ok: boolean;
+  fileName: string;
+  version: string;
 }
 
 export interface LaunchPreset {
@@ -353,6 +377,7 @@ export interface LauncherSnapshot {
   storage: StorageUsageStats;
   lastUpdates: UpdateCheckResult | null;
   configWarning: string | null;
+  externalReady?: boolean;
 }
 
 export interface BundleExportResult {
