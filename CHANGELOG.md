@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- Stahování větví a tagů přes Git už na pomalém internetu neskončí po 60 nebo 120 sekundách. Ukončí se, až když 3 minuty nepřijdou žádná data, a další pokus po něm funguje.
+
 ## v0.8.0
 
 ### Features
