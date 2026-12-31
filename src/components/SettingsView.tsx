@@ -249,14 +249,14 @@ export function SettingsView({
 
           <div className="toggle-row" style={{ marginTop: '12px' }}>
             <div>
-              <div className="field-label">Automaticky aktivovat nově sestavenou verzi</div>
+              <div className="field-label">Automaticky aktivovat nově staženou větev</div>
               <div className="field-hint">
                 Po dokončení buildu větve automaticky přepne aktivní kanál na novou verzi.
               </div>
             </div>
             <input
               type="checkbox"
-              aria-label="Automaticky aktivovat nově sestavenou verzi"
+              aria-label="Automaticky aktivovat nově staženou větev"
               className="toggle-checkbox"
               checked={config.autoActivateUpdatedBuild ?? true}
               onChange={(e) => commitConfig({ autoActivateUpdatedBuild: e.target.checked })}

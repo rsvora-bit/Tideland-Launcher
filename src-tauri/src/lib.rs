@@ -405,7 +405,7 @@ fn resolve_active_source_dirs(
         let dist_dir = repo_path.join("dist");
         if !dist_dir.join("index.html").is_file() {
             return Err(AppError::not_found(
-                "Dev build zatím nebyl sestaven (chybí dist/index.html). Klikněte na Sestavit.",
+                "Dev build zatím nebyl sestaven (chybí dist/index.html). V Nastavení klikněte na Sestavit.",
                 dist_dir.display().to_string(),
             ));
         }
@@ -768,7 +768,7 @@ async fn check_signed_launcher_update_cmd(
     };
     Ok(Some(LauncherUpdaterInfo {
         latest_tag: format!("v{}", update.version),
-        html_url: "https://github.com/rsvora-bit/Tideland-Launcher/releases".to_string(),
+        html_url: format!("https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v{}", update.version),
         update_available: true,
         release_notes: update.body.unwrap_or_default(),
         installer_url: update.download_url.to_string(),
@@ -1169,6 +1169,28 @@ async fn stop_server(
         started_at: None,
         browser_running: state.browser_running(),
     })
+}
+
+/// Keeps the source asked for on the command line, but only when it can really be played.
+fn store_playable_selection(state: &AppState, cfg: &LauncherConfig) {
+    if resolve_active_source(state, cfg).is_err() {
+        return;
+    }
+    let _ = save_config_atomic(&state.config_path, cfg);
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = cfg.clone();
+    }
+}
+
+/// Starts the game for callers without a window of their own (tray, command line). A failure is logged and the launcher shown.
+async fn launch_or_report(app: &AppHandle, state: &AppState, cfg: &LauncherConfig) {
+    if let Err(err) = launch_resolved_game(app, state, cfg).await {
+        state.append_log(Some(app), "error", &format!("Hru nelze spustit: {}", err.message));
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    }
 }
 
 async fn launch_resolved_game(
@@ -1579,23 +1601,7 @@ async fn delete_version_cmd(
     .map_err(|err| AppError::io("Chyba při mazání verze.", err))??;
 
     state.invalidate_storage_cache();
-    let versions_dir_after = state.versions_dir();
-    let mut cfg = read_config_clone(&state)?;
-    if cfg.active_source == format!("version:{id}") {
-        cfg.active_source = if cfg.friend_mode {
-            list_installed_versions(&versions_dir_after)
-                .ok()
-                .and_then(|list| list.into_iter().next())
-                .map(|v| format!("version:{}", v.id))
-                .unwrap_or_else(|| "dev".to_string())
-        } else {
-            "dev".to_string()
-        };
-        save_config_atomic(&state.config_path, &cfg)?;
-        if let Ok(mut guard) = state.config.lock() {
-            *guard = cfg;
-        }
-    }
+    // The selection stays on the removed version, so the launcher shows it as missing and never plays another build.
 
     state.append_log(
         Some(&app),
@@ -1837,19 +1843,11 @@ async fn uninstall_version_cmd(
     .map_err(|err| AppError::io("Chyba při odinstalaci verze.", err))??;
 
     state.invalidate_storage_cache();
-    let versions_dir_after = state.versions_dir();
     let mut cfg = read_config_clone(&state)?;
     let removed_port = cfg.version_ports.remove(&id).is_some();
     let removed_profile = cfg.version_profiles.remove(&id).is_some();
-    let mut cfg_changed = removed_port || removed_profile;
-    if cfg.active_source == format!("version:{id}") {
-        cfg.active_source = list_installed_versions(&versions_dir_after)
-            .ok()
-            .and_then(|list| list.into_iter().next())
-            .map(|v| format!("version:{}", v.id))
-            .unwrap_or_else(|| "dev".to_string());
-        cfg_changed = true;
-    }
+    let cfg_changed = removed_port || removed_profile;
+    // The selection stays on the removed version, so the launcher shows it as missing and never plays another build.
     if cfg_changed {
         save_config_atomic(&state.config_path, &cfg)?;
         if let Ok(mut guard) = state.config.lock() {
@@ -2662,11 +2660,8 @@ pub fn run() {
                     if let Ok(mut cfg) = read_config_clone(&st) {
                         if let Some(valid) = validate_launch_target(&raw_target, cfg.friend_mode) {
                             cfg.active_source = valid;
-                            let _ = save_config_atomic(&st.config_path, &cfg);
-                            if let Ok(mut g) = st.config.lock() {
-                                *g = cfg.clone();
-                            }
-                            let _ = launch_resolved_game(&app_handle, &st, &cfg).await;
+                            store_playable_selection(&st, &cfg);
+                            launch_or_report(&app_handle, &st, &cfg).await;
                         }
                     }
                 });
@@ -2701,7 +2696,7 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             let st = app_handle.state::<AppState>();
                             if let Ok(cfg) = read_config_clone(&st) {
-                                let _ = launch_resolved_game(&app_handle, &st, &cfg).await;
+                                launch_or_report(&app_handle, &st, &cfg).await;
                             }
                         });
                     }
@@ -2772,12 +2767,9 @@ pub fn run() {
                     if let Some(target) = launch_arg {
                         if let Some(valid) = validate_launch_target(&target, cfg.friend_mode) {
                             cfg.active_source = valid;
-                            let _ = save_config_atomic(&st.config_path, &cfg);
-                            if let Ok(mut g) = st.config.lock() {
-                                *g = cfg.clone();
-                            }
+                            store_playable_selection(&st, &cfg);
                             if !serve_only {
-                                let _ = launch_resolved_game(&app_handle, &st, &cfg).await;
+                                launch_or_report(&app_handle, &st, &cfg).await;
                             }
                         } else if serve_only {
                             eprintln!("INVALID_INPUT: Neplatný cíl --launch={target}");
@@ -3040,5 +3032,47 @@ mod tests {
         let resolved = resolve_active_source_dirs(&versions_dir, &allowed_cfg)
             .expect("friend mode must allow installed version");
         assert_eq!(resolved.0, "version:main-abc1234");
+    }
+
+    #[test]
+    fn selection_never_falls_back_to_another_build() {
+        let dir = tempdir().expect("tempdir");
+        let versions_dir = dir.path().join("versions");
+        for id in ["main-one", "main-two"] {
+            let vdir = versions_dir.join(id);
+            fs::create_dir_all(vdir.join("dist")).expect("mkdir");
+            fs::write(vdir.join("dist").join("index.html"), "<html>ok</html>").expect("index");
+            fs::write(
+                vdir.join("meta.json"),
+                format!(r#"{{"id":"{id}","name":"Main","version":"0.21.0","source":"branch","installedAt":"2026-12-31 12:00:00","sizeBytes":15,"branch":"main"}}"#),
+            )
+            .expect("meta");
+        }
+        let cfg = |source: &str| LauncherConfig {
+            active_source: source.to_string(),
+            developer_mode: false,
+            friend_mode: false,
+            ..LauncherConfig::default()
+        };
+        assert!(resolve_active_source_dirs(&versions_dir, &cfg("version:main-one")).is_ok());
+
+        // A build without its page is not playable, although the other one is.
+        fs::remove_file(versions_dir.join("main-one").join("dist").join("index.html")).expect("remove");
+        let err = resolve_active_source_dirs(&versions_dir, &cfg("version:main-one"))
+            .expect_err("a broken build must not start");
+        assert_eq!(err.code, "NOT_FOUND");
+        assert!(resolve_active_source_dirs(&versions_dir, &cfg("version:gone")).is_err());
+
+        // The local folder needs developer mode and its own finished build.
+        assert!(resolve_active_source_dirs(&versions_dir, &cfg("dev")).is_err());
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        fs::write(repo.join("package.json"), r#"{"name":"tideland"}"#).expect("package");
+        let dev = LauncherConfig {
+            developer_mode: true,
+            dev_repo_path: Some(repo.to_string_lossy().to_string()),
+            ..cfg("dev")
+        };
+        assert!(resolve_active_source_dirs(&versions_dir, &dev).is_err());
     }
 }

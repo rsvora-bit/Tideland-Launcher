@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.7.0
+
+### Features
+
+- Vedle tlačítka HRÁT je napsáno, co se spustí: název verze, nebo lokální složka s větví a datem buildu.
+- Tlačítko **Ověřit SHA-256** zkopíruje příkaz, který porovná stažený instalátor s kontrolním součtem vydání.
+- Když aktualizace launcheru selže, zpráva poradí, co s tím: antivirus, podpis, připojení nebo místo na disku.
+
+### Improvements
+
+- Větve se **stahují**: tlačítka se jmenují Stáhnout větev, Stáhnout aktualizaci a Znovu stáhnout. Nápověda říká, že k tomu je potřeba Git a Node.js.
+- Launcher se po návratu do okna znovu podívá, jestli vybraná hra pořád existuje.
+- Vydání se nevytvoří, když chybí instalátor nebo jeho kontrolní součet.
+
+### Fixed
+
+- HRÁT, stav Připraveno i `Ctrl+Enter` řídí jedno pravidlo: vybraná hra musí opravdu existovat. Po smazání vybrané verze launcher potichu nevybere jinou.
+- Instalátor Windows měl v češtině prázdné volby na stránce pro už nainstalovaný launcher. Obrázek v záhlaví byl otočený na špatnou stranu.
+- Zrušený import zálohy už nepřepne verzi hry. Volba „Již nezobrazovat“ se uloží.
+- Chybu aktualizace jde zavřít a **Později** ji schová spolu s oznámením.
+- Předběžná vydání (například `-beta.2`) se řadí podle semver před hotovou verzi.
+- Když hru nejde spustit z ikony v liště nebo příkazem, launcher se otevře a důvod zapíše do logu.
+
 ## v0.6.2
 
 ### Features

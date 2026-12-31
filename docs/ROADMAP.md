@@ -2,8 +2,15 @@
 
 | Edice | Stav |
 | --- | --- |
-| Windows `v0.6.2` (`.exe`, `.msi`) | [Vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.2) |
-| macOS `v0.6.2` (`.dmg`, `.app`) | [Vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.2) |
+| Windows `v0.7.0` (`.exe`, `.msi`) | [Vydání](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.7.0) |
+| macOS `v0.7.0` (`.dmg`, `.app`) | [Vydání](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.7.0) |
+
+## v0.7.0 — sjednocení
+
+- HRÁT závisí na jediném pravidle společném pro tlačítko, domovskou obrazovku i klávesovou zkratku. Smazaná verze se nenahrazuje jinou.
+- Větve se „stahují“, ne „sestavují“. Příprava pořád probíhá v počítači a potřebuje Git a Node.js.
+- Instalátor má vlastní české texty (`src-tauri/nsis/Czech.nsh`), protože je Tauri nedodává. Při aktualizaci Tauri je potřeba zkontrolovat, zda nepřibyly další.
+- Vydání se nevytvoří, když chybí instalátor nebo kontrolní součet.
 
 ## Hotovo v edici pro macOS
 

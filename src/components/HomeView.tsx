@@ -11,6 +11,8 @@ import type {
   UpdateCheckResult,
 } from '../types';
 import { ChangelogPanel } from './ChangelogPanel';
+import { hasPlayableSelection } from '../utils/gameSelection';
+import { compareVersions } from '../utils/semver';
 
 interface HomeViewProps {
   loading: boolean;
@@ -111,11 +113,11 @@ export function HomeView({
   const latestStableRelease = useMemo(
     () => [...(lastUpdates?.releases ?? [])]
       .filter((release) => !release.prerelease && release.zipAsset)
-      .sort((a, b) => compareReleaseTags(b.tagName, a.tagName))[0] ?? null,
+      .sort((a, b) => compareVersions(b.tagName, a.tagName))[0] ?? null,
     [lastUpdates]
   );
   const newerStableRelease = latestStableRelease && activeVersion?.releaseTag &&
-    compareReleaseTags(latestStableRelease.tagName, activeVersion.releaseTag) > 0
+    compareVersions(latestStableRelease.tagName, activeVersion.releaseTag) > 0
     ? latestStableRelease : null;
   const downloadableStableRelease = newerStableRelease ?? latestStableRelease;
   const installedStableRelease = downloadableStableRelease
@@ -177,15 +179,13 @@ export function HomeView({
     );
   }
 
-  const isInstalledReady = isDev
-    ? devMode && !config.friendMode && devStatus.valid && devStatus.distReady
-    : activeVersion !== null;
+  const isInstalledReady = hasPlayableSelection(config, devStatus, versions);
 
   let statusBadge: { label: string; cls: string };
   if (server.running) {
     statusBadge = { label: 'Běží', cls: 'badge-success' };
   } else if (buildRunning) {
-    statusBadge = { label: 'Sestavuje se', cls: 'badge-warn' };
+    statusBadge = { label: 'Připravuje se', cls: 'badge-warn' };
   } else if (!isInstalledReady) {
     statusBadge = { label: 'Nenainstalováno', cls: 'badge-warn' };
   } else if (activeBranchUpdate?.updateAvailable) {
@@ -418,7 +418,7 @@ export function HomeView({
         {(!isInstalledReady || newerStableRelease) && !buildRunning && (
           <div className="empty-state" style={{ marginTop: '4px' }}>
             <strong>{isInstalledReady ? `Nové stabilní vydání ${newerStableRelease?.tagName} je dostupné` : 'Vybraný kanál ještě není nainstalovaný'}</strong>
-            <span>{isInstalledReady ? 'Aktualizuj stávající výběr novým stabilním vydáním.' : 'Stabilní vydání stáhneš přímo tady. Vývojovou větev lze připravit v režimu pro vývojáře.'}</span>
+            <span>{isInstalledReady ? 'Aktualizuj stávající výběr novým stabilním vydáním.' : 'Stabilní vydání stáhneš přímo tady. Vývojovou větev lze stáhnout v režimu pro vývojáře.'}</span>
             <div className="inline-group" style={{ marginTop: '10px', flexWrap: 'wrap' }}>
               {downloadableStableRelease ? (
                 installedStableRelease ? (
@@ -449,7 +449,7 @@ export function HomeView({
                   className="btn btn-sea"
                   onClick={() => onBuildBranch(remoteDevBranch)}
                 >
-                  Stáhnout / sestavit Dev
+                  Stáhnout větev Dev
                 </button>
               )}
               <button type="button" className="btn" onClick={onGoToVersions}>
@@ -552,14 +552,4 @@ export function HomeView({
       )}
     </>
   );
-}
-
-function compareReleaseTags(left: string, right: string): number {
-  const parse = (value: string) => value.replace(/^v/i, '').split(/[.-]/).map((part) => /^\d+$/.test(part) ? Number(part) : -1);
-  const a = parse(left); const b = parse(right);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const diff = (a[i] ?? 0) - (b[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
 }

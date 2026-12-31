@@ -146,10 +146,29 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
+      - name: Check that every installer and checksum is complete
+        shell: bash
+        run: |
+          version="${TAG#v}"
+          cd release-assets
+          for file in "Tideland.Launcher_${version}_x64-setup.exe" "Tideland.Launcher_${version}_universal.dmg" Tideland.Launcher.app.tar.gz; do
+            size=$(stat -c %s "$file" 2>/dev/null || echo 0)
+            [ "$size" -gt 1000000 ] || { echo "::error::$file is missing or too small ($size bytes)"; exit 1; }
+          done
+          for file in "Tideland.Launcher_${version}_x64-setup.exe" "Tideland.Launcher_${version}_universal.dmg"; do
+            [ -s "$file.sha256" ] || { echo "::error::$file.sha256 is missing or empty"; exit 1; }
+            grep -Eq "^[0-9a-f]{64} [ *]$file\$" "$file.sha256" || { echo "::error::$file.sha256 has no valid checksum"; exit 1; }
+          done
+          [ "$(ls ./*.msi | wc -l)" = 1 ] && [ -s "$(ls ./*.msi).sha256" ] || { echo "::error::The MSI or its checksum is missing"; exit 1; }
+          [ -s latest.json ] || { echo "::error::latest.json is missing or empty"; exit 1; }
+          sha256sum --check ./*.sha256
+        env:
+          TAG: ${{ inputs.tag }}
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then echo "Release already exists. Refusing to modify any existing release." >&2; exit 1; fi
-          gh release create "$TAG" release-assets/* --draft --title "$TAG" --notes "Signed Tideland Launcher update. Review and publish this draft manually."
+          gh release create "$TAG" release-assets/* --draft --title "Tideland Launcher $TAG" --notes "${RELEASE_NOTES:-Signed Tideland Launcher update. Review and publish this draft manually.}"

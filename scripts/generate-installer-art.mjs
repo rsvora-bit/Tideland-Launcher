@@ -148,9 +148,16 @@ const band = (width, height, from) => (x, y) => {
   return mix([255, 255, 255], colour, smooth(0, 0.42, u));
 };
 
+/** NSIS puts the header on the left and its text on the right, so there the picture fades the other way. */
+const header = (width, height) => (x, y) => {
+  if (mark((x - 30) / 17, (y - height * 0.5) / 17)) return COPPER;
+  const colour = scene(0.35 + (x / width) * 0.65, 0.34 + (y / height) * 0.5, 1.7);
+  return mix(colour, [255, 255, 255], smooth(0.5, 0.98, x / width));
+};
+
 const sidebar = side(164, 314);
 const dialog = side(164, 312);
 writeFileSync(`${output}/sidebar.bmp`, picture(164, 314, sidebar));
-writeFileSync(`${output}/header.bmp`, picture(150, 57, band(150, 57, 0)));
+writeFileSync(`${output}/header.bmp`, picture(150, 57, header(150, 57)));
 writeFileSync(`${output}/dialog.bmp`, picture(493, 312, (x, y) => (x < 164 ? dialog(x, y) : [255, 255, 255])));
 writeFileSync(`${output}/banner.bmp`, picture(493, 58, band(493, 58, 330)));

@@ -1,6 +1,6 @@
 # PODMÍNKY POUŽITÍ SOFTWARU „TIDELAND LAUNCHER“ (Verze 1.0)
 
-Poslední aktualizace: 29. prosince 2026
+Poslední aktualizace: 31. prosince 2026 (doplněno vysvětlení varování systému v části 5)
 
 Používáním aplikace Tideland Launcher (dále jen „Launcher“) potvrzujete, že jste si tyto podmínky přečetli a souhlasíte s nimi. Pokud s nimi nesouhlasíte, aplikaci nepoužívejte a odinstalujte ji.
 
@@ -25,6 +25,10 @@ Používáním aplikace Tideland Launcher (dále jen „Launcher“) potvrzujete
 
 ## 5. SOFTWAROVÉ BALÍČKY A OCHRANA PŘED ZÁSAHY
 - Oficiální verze a aktualizace stahujte výhradně z důvěryhodných zdrojů uvedených autorem. Při importu neoficiálních `.zip` balíčků nebo úpravách souborů nesete plnou odpovědnost za případná bezpečnostní rizika.
+- **Windows SmartScreen:** instalátory pro Windows nemají placený certifikát vydavatele. SmartScreen proto může před spuštěním varovat. Varování neznamená nález škodlivého kódu, ale ani potvrzení, že je soubor v pořádku.
+- **Avast a další antiviry:** nový nepodepsaný program mohou zablokovat, spustit izolovaně nebo přesunout do karantény. Může jít o falešný poplach. Autor nemůže zaručit, jak se zachová antivirus třetí strany.
+- **macOS Gatekeeper:** aplikace má jen ad-hoc podpis a není notarizovaná u Applu. První spuštění je nutné povolit v Nastavení systému → Soukromí a zabezpečení.
+- Před povolením doporučujeme ověřit kontrolní součet SHA-256 podle [README](README.md). Kvůli Launcheru nevypínejte antivirus, SmartScreen ani Gatekeeper.
 
 ## 6. OCHRANNÉ ZNÁMKY A INSPIRACE TŘETÍCH STRAN
 - Tideland i Tideland Launcher jsou nezávislé projekty a nejsou nijak spojeny se žádnými komerčními společnostmi ani vydavateli jiných her, nejsou jimi podporovány ani schváleny.

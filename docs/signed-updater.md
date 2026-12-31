@@ -10,11 +10,23 @@ The key pair is backed up outside the repository at `%USERPROFILE%\.tauri\Tidela
 
 ## Creating a signed draft
 
-Create and push a stable `vX.Y.Z` tag only after the matching package, Cargo, and Tauri versions are committed. Manually run **Signed launcher release draft** with that tag selected as the workflow ref and provide release notes. The workflow builds signed Windows and universal macOS updater bundles, checks the macOS binary contains arm64 and x86_64, verifies bundle signatures against the committed public key, and creates a draft only if no release with that tag exists. It refuses to modify an existing or published release. Review all installer assets and `latest.json`, then publish the draft manually on GitHub.
+Create and push a stable `vX.Y.Z` tag only after the matching package, Cargo, and Tauri versions are committed. Manually run **Signed launcher release draft** with that tag selected as the workflow ref and provide release notes. The workflow builds signed Windows and universal macOS updater bundles, checks the macOS binary contains arm64 and x86_64, verifies bundle signatures against the committed public key, and creates a draft only if no release with that tag exists. It refuses to modify an existing or published release. Before the draft is created the workflow stops if the EXE, DMG, MSI, updater bundle, `latest.json` or any `.sha256` file is missing, empty or does not match. Review all installer assets and `latest.json`, then publish the draft on GitHub or with:
+
+```bash
+gh release edit vX.Y.Z -R rsvora-bit/Tideland-Launcher --draft=false --latest
+```
+
+Installed launchers read `releases/latest/download/latest.json`, so they offer the update only after the release is published as the latest one.
+
+Keep every asset of the latest release. Without `latest.json`, the `.sig` files or `Tideland.Launcher.app.tar.gz` installed launchers find no update, and without the `.sha256` files the checksum command cannot answer. This happened to v0.6.2.
 
 The static manifest serves `windows-x86_64`, `darwin-aarch64`, and `darwin-x86_64`. The Windows updater currently points to the signed NSIS installer. MSI installers remain available as manual downloads. Windows users with an MSI installation should use the matching MSI from the release page to avoid installing a second copy.
 
 The published v0.5.2 predates this updater and must be upgraded manually. Development builds created with the no-updater configuration also require manual installation of an updater-capable release. macOS updater replacement requires the app to be installed in a writable location such as `/Applications`; launching from the mounted DMG or a translocated location can prevent replacement. If replacement fails, move the app to Applications and retry, or use the signed DMG manually.
+
+## Unsigned by the systems
+
+The minisign signature protects updates inside the launcher. It is not a Windows Authenticode certificate or an Apple notarization. SmartScreen and Gatekeeper therefore warn at the first start, and an antivirus such as Avast may hold back the new file. Do not tell users to turn protection off. They compare the SHA-256 checksum (button **Ověřit SHA-256** or the commands in the README) and can report a false positive to the antivirus vendor.
 
 ## Local checks
 

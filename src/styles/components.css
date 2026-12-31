@@ -779,3 +779,11 @@ select:focus-visible {
   justify-content: flex-end;
   gap: 10px;
 }
+
+/* What the play button starts. */
+.dock-target {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

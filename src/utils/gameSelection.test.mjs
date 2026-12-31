@@ -1,14 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hasPlayableSelection } from './gameSelection.ts';
+import { hasPlayableSelection, launchTargetLabel } from './gameSelection.ts';
+
+const ready = { valid: true, distReady: true };
+const dev = { activeSource: 'dev', friendMode: false, developerMode: true };
 
 test('a fresh player has no playable selection', () => {
-  assert.equal(hasPlayableSelection('dev', true, true, []), false);
-  assert.equal(hasPlayableSelection('version:missing', false, false, []), false);
+  assert.equal(hasPlayableSelection(null, ready, []), false);
+  assert.equal(hasPlayableSelection({ ...dev, friendMode: true }, ready, []), false);
+  assert.equal(hasPlayableSelection({ ...dev, activeSource: 'version:missing' }, ready, []), false);
 });
-test('existing selection is preserved and missing installations are rejected', () => {
-  assert.equal(hasPlayableSelection('version:stable', true, false, ['stable']), true);
-  assert.equal(hasPlayableSelection('version:old', false, true, ['new']), false);
-  assert.equal(hasPlayableSelection('dev', false, true, []), true);
-  assert.equal(hasPlayableSelection('dev', false, false, []), false);
+test('the local folder needs developer mode, a valid repository and a finished build', () => {
+  assert.equal(hasPlayableSelection(dev, ready, []), true);
+  assert.equal(hasPlayableSelection({ ...dev, developerMode: false }, ready, []), false);
+  assert.equal(hasPlayableSelection(dev, { valid: false, distReady: true }, []), false);
+  assert.equal(hasPlayableSelection(dev, { valid: true, distReady: false }, []), false);
+  assert.equal(hasPlayableSelection(dev, null, [{ id: 'stable' }]), false);
+});
+test('a missing version is not replaced by another one', () => {
+  const chosen = { activeSource: 'version:old', friendMode: false, developerMode: true };
+  assert.equal(hasPlayableSelection(chosen, ready, [{ id: 'old' }]), true);
+  assert.equal(hasPlayableSelection(chosen, ready, [{ id: 'new' }]), false);
+});
+test('the label names what will be started', () => {
+  assert.equal(launchTargetLabel(dev, { gitBranch: 'main', distModifiedAt: '1. 1.' }, []), 'Lokální složka · main · build 1. 1.');
+  assert.equal(launchTargetLabel({ activeSource: 'version:a' }, {}, [{ id: 'a', name: 'Main', customLabel: null }]), 'Main');
+  assert.equal(launchTargetLabel({ activeSource: 'version:b' }, {}, [{ id: 'a', name: 'Main', customLabel: null }]), null);
 });
