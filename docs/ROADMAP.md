@@ -2,8 +2,8 @@
 
 | Edice | Stav |
 | --- | --- |
-| Windows `v0.6.1` (`.exe`, `.msi`) | [Vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.1) |
-| macOS `v0.6.1` (`.dmg`, `.app`) | [Vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.1) |
+| Windows `v0.6.2` (`.exe`, `.msi`) | [Vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.2) |
+| macOS `v0.6.2` (`.dmg`, `.app`) | [Vydáno](https://github.com/rsvora-bit/Tideland-Launcher/releases/tag/v0.6.2) |
 
 ## Hotovo v edici pro macOS
 
@@ -37,5 +37,5 @@
 ### Zbývající ověření
 
 - Ověřit podepsané instalační balíčky obou platforem a manifest `latest.json` před ručním publikováním draftu.
-- Ověřit první instalaci a aktualizaci na skutečném macOS, včetně oprávnění, profilu a ukončování serveru.
+- Ověřit aktualizaci na skutečném macOS, včetně oprávnění, profilu a ukončování serveru. Verzi `v0.6.2` vyzkoušel vlastník na Macu 31. 12. 2026 a funguje; jednotlivé body tohoto seznamu zatím zapsané nejsou.
 - Vydané Windows v0.5.2 se aktualizuje ruční instalací; starší verze nemají nový updater. Viz [signed-updater.md](signed-updater.md).
